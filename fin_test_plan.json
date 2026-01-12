@@ -1,0 +1,172 @@
+{
+  "metadata": {
+    "project": "Fin PowerShell Environment",
+    "version": "1.1",
+    "generated_by": "AI QA Test Plan Generator",
+    "date": "2026-01-07"
+  },
+  "global": {
+    "install_dir_variable": "%FIN_INSTALL_DIR%",
+    "default_install_paths": [
+      "%USERPROFILE%\\fin",
+      "%PROGRAMFILES%\\Fin"
+    ],
+    "history_file": "%USERPROFILE%\\fin_history.json",
+    "preferences_file": "%FIN_INSTALL_DIR%\\preferences.ps1",
+    "main_script": "%FIN_INSTALL_DIR%\\fin.ps1",
+    "profile_paths": [
+      "$PROFILE",
+      "$PROFILE.AllUsersAllHosts",
+      "$PROFILE.CurrentUserAllHosts",
+      "$PROFILE.AllUsersCurrentHost",
+      "$PROFILE.CurrentUserCurrentHost"
+    ],
+    "certificate_subject_pattern": "*Fin*",
+    "certificate_store_locations": [
+      "Cert:\\CurrentUser\\My",
+      "Cert:\\LocalMachine\\My"
+    ],
+    "severity_levels": {
+      "critical": "Blocker for install/uninstall or security",
+      "high": "High impact functional/security issue",
+      "medium": "Functional but non-blocking",
+      "low": "Cosmetic or performance"
+    }
+  },
+  "tests": [
+    {
+      "id": "INST-01",
+      "title": "Validate installer preconditions",
+      "lifecycle_phase": "installation",
+      "description": "Verify PowerShell versions, PSReadLine availability, and installer write permissions.",
+      "commands": [
+        "$PSVersionTable.PSVersion.ToString()",
+        "Get-Module -ListAvailable PSReadLine | Select Name,Version,Path",
+        "Test-Path -Path $env:USERPROFILE",
+        "Test-Path -Path (Join-Path $env:USERPROFILE 'fin') -PathType Container -ErrorAction SilentlyContinue"
+      ],
+      "expected_result": "PS 5.1 or 7+ present; PSReadLine available; installer has write access.",
+      "severity": "high"
+    },
+    {
+      "id": "INST-02",
+      "title": "Certificate creation and provisioning",
+      "lifecycle_phase": "installation",
+      "description": "Confirm installer creates or uses a code-signing certificate with correct store, EKU, and private key flags.",
+      "commands": [
+        "Get-ChildItem Cert:\\CurrentUser\\My | Where-Object { $_.Subject -like '%Fin%' } | Select Subject,Thumbprint,NotBefore,NotAfter,HasPrivateKey",
+        "Get-ChildItem Cert:\\LocalMachine\\My | Where-Object { $_.Subject -like '%Fin%' } | Select Subject,Thumbprint,EnhancedKeyUsageList"
+      ],
+      "expected_result": "Certificate exists; EKU includes Code Signing; private key flags match policy.",
+      "severity": "critical"
+    },
+    {
+      "id": "INST-03",
+      "title": "Script signing verification",
+      "lifecycle_phase": "installation",
+      "description": "Ensure all distributed .ps1 files are signed and signatures are valid and match the Fin certificate.",
+      "commands": [
+        "Get-ChildItem -Path '%FIN_INSTALL_DIR%' -Filter *.ps1 -Recurse | ForEach-Object { Get-AuthenticodeSignature $_.FullName }"
+      ],
+      "expected_result": "Each script shows Status 'Valid' and SignerCertificate.Thumbprint matches Fin certificate.",
+      "severity": "critical"
+    },
+    {
+      "id": "INST-04",
+      "title": "Idempotent profile injection and install hook",
+      "lifecycle_phase": "installation",
+      "description": "Installer must add a single, clearly delimited import block to profiles and must not rely on a dev path. The install must copy fin.ps1 into a stable install directory and update profile to point to that directory.",
+      "commands": [
+        "Select-String -Path $PROFILE -Pattern '### Fin import start' -Context 2",
+        "Select-String -Path $PROFILE -Pattern '### Fin import end' -Context 2"
+      ],
+      "expected_result": "Profile contains a single delimited import block referencing %FIN_INSTALL_DIR%\\fin.ps1; repeated installs do not duplicate entries.",
+      "severity": "high"
+    },
+    {
+      "id": "INST-05",
+      "title": "Uninstall script presence and behavior",
+      "lifecycle_phase": "installation",
+      "description": "Installer must install an uninstall script that removes files, profile injection, and optionally the signing certificate.",
+      "commands": [
+        "Test-Path -Path (Join-Path '%FIN_INSTALL_DIR%' 'uninstall.ps1')",
+        "Get-Content (Join-Path '%FIN_INSTALL_DIR%' 'uninstall.ps1') -ErrorAction SilentlyContinue"
+      ],
+      "expected_result": "Uninstall script exists and performs safe removal of files and profile cleanup; prompts for certificate removal.",
+      "severity": "critical"
+    },
+    {
+      "id": "INST-06",
+      "title": "Post-install functional smoke tests",
+      "lifecycle_phase": "installation",
+      "description": "Confirm core Fin commands load and execute without errors in a new session.",
+      "commands": [
+        "Start-Process -FilePath pwsh -ArgumentList '-NoProfile','-Command','fin -d; fin -f; ls' -Wait -NoNewWindow"
+      ],
+      "expected_result": "No import errors; core commands available and responsive.",
+      "severity": "high"
+    },
+    {
+      "id": "UPDT-01",
+      "title": "Idempotent update and signature re-check",
+      "lifecycle_phase": "update",
+      "description": "Ensure update replaces files, re-signs if necessary, and preserves user data and profile entries.",
+      "commands": [
+        "Backup: Copy-Item -Path '%FIN_INSTALL_DIR%' -Destination '%FIN_INSTALL_DIR%.bak' -Recurse -Force",
+        "Get-ChildItem -Path '%FIN_INSTALL_DIR%' -Filter *.ps1 -Recurse | ForEach-Object { Get-AuthenticodeSignature $_.FullName }"
+      ],
+      "expected_result": "Updated files are present and signed; user data preserved.",
+      "severity": "critical"
+    },
+    {
+      "id": "UNINST-01",
+      "title": "Clean uninstall and profile cleanup",
+      "lifecycle_phase": "removal",
+      "description": "Uninstall must remove installed files and clean injected profile lines without affecting unrelated content.",
+      "commands": [
+        "Run uninstall.ps1 with dry-run option if available",
+        "Select-String -Path $PROFILE -Pattern '### Fin import start' -Context 2"
+      ],
+      "expected_result": "Fin files removed; profile import block removed; no leftover scheduled tasks or services.",
+      "severity": "critical"
+    },
+    {
+      "id": "SEC-01",
+      "title": "Security and hardening checks",
+      "lifecycle_phase": "security",
+      "description": "Confirm secure ACLs, no insecure code patterns, and safe handling of secrets.",
+      "commands": [
+        "Get-Acl -Path '%FIN_INSTALL_DIR%'",
+        "Get-Acl -Path $env:USERPROFILE\\fin_history.json",
+        "Select-String -Path '%FIN_INSTALL_DIR%\\*.ps1' -Pattern 'Invoke-Expression|IEX|PlainTextPassword|password' -SimpleMatch -List"
+      ],
+      "expected_result": "Secure ACLs; no insecure code patterns.",
+      "severity": "critical"
+    }
+  ],
+  "reporting": {
+    "artifact_collection_on_failure": [
+      "stdout/stderr capture",
+      "Get-AuthenticodeSignature outputs",
+      "Get-Acl outputs",
+      "fin_history.json snapshot",
+      "$PROFILE before/after",
+      "certificate thumbprint and store listing",
+      "installer/uninstall logs"
+    ],
+    "triage_rules": {
+      "blocker": [
+        "Script signing or certificate issues",
+        "Profile corruption",
+        "Uninstall leaving persistent harmful state"
+      ],
+      "high": [
+        "History corruption",
+        "Shim precedence failures",
+        "Permission issues"
+      ]
+    },
+    "automation_guidance": "Codify tests as Pester tests. Manual steps flagged explicitly.",
+    "cleanup_policy": "Each test must include deterministic cleanup steps to restore $PROFILE, remove test functions, delete temporary certs/files, and restore backups."
+  }
+}
