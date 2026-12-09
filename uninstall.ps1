@@ -2,117 +2,188 @@
 .SYNOPSIS
     Uninstalls the Fin PowerShell Environment.
 .DESCRIPTION
-    This script removes Fin by:
-    1. Removing the Fin integration block from the user's PowerShell profile(s).
-    2. Optionally removing the self-signed code-signing certificate.
-    3. Deleting the Fin installation directory.
+    This script cleanly removes Fin by:
+    1. Removing all Fin integration blocks and manual sourcing lines from all PowerShell
+       profiles across Windows PowerShell 5.1 and PowerShell 7+ (Console, VS Code, and AllHosts).
+    2. Stripping stale Authenticode signature blocks left behind by the installer.
+    3. Optionally removing the self-signed code-signing certificate.
+    4. Deleting the Fin installation directory safely without file-lock failures.
 .PARAMETER InstallPath
     The directory where Fin is installed. Defaults to "$env:USERPROFILE\fin".
+.PARAMETER Force
+    Skips interactive prompts and executes uninstallation non-interactively.
+.PARAMETER RemoveCert
+    Removes the Fin self-signed code-signing certificate from user certificate stores.
 #>
 [CmdletBinding()]
 param(
-    [string]$InstallPath = (Join-Path $env:USERPROFILE "fin")
+    [string]$InstallPath = (Join-Path $env:USERPROFILE "fin"),
+    [switch]$Force,
+    [switch]$RemoveCert
 )
 
 $ErrorActionPreference = 'Stop'
 $certSubject = "CN=Fin PowerShell Scripts"
 
-Write-Host "Uninstalling Fin PowerShell Environment..." -ForegroundColor Yellow
+function Write-Log {
+    param([string]$Level, [string]$Message)
+    $color = switch ($Level) {
+        'INFO'    { 'Cyan' }
+        'WARN'    { 'Yellow' }
+        'ERROR'   { 'Red' }
+        'SUCCESS' { 'Green' }
+        default   { 'White' }
+    }
+    Write-Host "[$Level] $Message" -ForegroundColor $color
+}
 
-# --- 1. REMOVE PROFILE INJECTION ---
-Write-Host "[1/3] Checking PowerShell profiles for Fin integration..."
+Write-Log 'WARN' "=================================================================="
+Write-Log 'WARN' "Uninstalling Fin PowerShell Environment..."
+Write-Log 'WARN' "=================================================================="
 
-# The uninstaller must check all common profile paths to be thorough.
-$profilePaths = @(
-    $PROFILE.CurrentUserCurrentHost,
-    $PROFILE.CurrentUserAllHosts,
-    $PROFILE.AllUsersCurrentHost,
-    $PROFILE.AllUsersAllHosts
-) | Where-Object { -not [string]::IsNullOrEmpty($_) } | Get-Unique
+# --- 1. DISCOVER AND CLEAN PROFILES ---
+Write-Log 'INFO' "[1/3] Purging Fin integration from all PowerShell profiles..."
 
-$startDelimiter = "# --- BEGIN FIN INTEGRATION ---"
-$endDelimiter   = "# --- END FIN INTEGRATION ---"
-$blockRemoved = $false
+$docRoots = [System.Collections.Generic.List[string]]::new()
+$myDocs = [Environment]::GetFolderPath('MyDocuments')
+if ($myDocs -and (Test-Path $myDocs)) { $docRoots.Add($myDocs) }
 
-foreach ($path in $profilePaths) {
+$defaultDocs = Join-Path $env:USERPROFILE 'Documents'
+if ((Test-Path $defaultDocs) -and ($defaultDocs -notin $docRoots)) { $docRoots.Add($defaultDocs) }
+
+$profilePaths = [System.Collections.Generic.List[string]]::new()
+
+# Host-specific profiles
+if (-not [string]::IsNullOrEmpty($PROFILE)) {
+    $profilePaths.Add($PROFILE)
+}
+
+foreach ($root in $docRoots) {
+    foreach ($edition in @('WindowsPowerShell', 'PowerShell')) {
+        $dir = Join-Path $root $edition
+        $profilePaths.Add((Join-Path $dir 'Microsoft.PowerShell_profile.ps1'))
+        $profilePaths.Add((Join-Path $dir 'Microsoft.VSCode_profile.ps1'))
+        $profilePaths.Add((Join-Path $dir 'profile.ps1'))
+    }
+}
+
+$uniqueProfiles = $profilePaths | Select-Object -Unique
+$cleanedCount = 0
+
+function Clean-FinFromProfile {
+    param([string]$Content)
+    if ([string]::IsNullOrEmpty($Content)) { return "" }
+
+    # Delimiters to remove
+    $delimiters = @(
+        @{ Start = "# --- BEGIN FIN INTEGRATION ---"; End = "# --- END FIN INTEGRATION ---" },
+        @{ Start = "### Fin PowerShell Environment - Start ###"; End = "### Fin PowerShell Environment - End ###" },
+        @{ Start = "### Fin import start"; End = "### Fin import end" }
+    )
+
+    foreach ($d in $delimiters) {
+        $regex = [regex]"(?s)\r?\n?\s*$([regex]::Escape($d.Start)).*?$([regex]::Escape($d.End))\s*"
+        $Content = $regex.Replace($Content, "`r`n")
+    }
+
+    # Remove unmanaged bare dot-sourcing of fin.ps1
+    $manualRegex = [regex]'(?m)^\s*\.\s+.*fin\.ps1[''"\s]?.*$(\r?\n)?'
+    $Content = $manualRegex.Replace($Content, "")
+
+    # Strip existing trailing Authenticode signature cleanly
+    $sigRegex = [regex]"(?s)\r?\n# SIG # Begin signature block.*# SIG # End signature block\s*$"
+    $Content = $sigRegex.Replace($Content, "")
+
+    return $Content.Trim()
+}
+
+foreach ($path in $uniqueProfiles) {
     if (Test-Path $path) {
-        Write-Host "      - Checking profile: $path"
-        $profileContent = Get-Content -Path $path -Raw -ErrorAction SilentlyContinue
-        if ($null -eq $profileContent) { continue }
-        
-        # Regex to find the block, including any surrounding whitespace
-        $regex = [regex]"(?s)\s*$([regex]::Escape($startDelimiter)).*?$([regex]::Escape($endDelimiter))\s*"
-        
-        if ($profileContent -match $regex) {
-            Write-Host "        ... Found Fin block. Removing it." -ForegroundColor Green
-            $cleanedContent = $regex.Replace($profileContent, "")
-            
-            # Clean out any old signature before saving
-            $signatureRegex = [regex]"(?s)`n# SIG # Begin signature block.*# SIG # End signature block\s*$"
-            if ($signatureRegex.IsMatch($cleanedContent)) {
-                $cleanedContent = $signatureRegex.Replace($cleanedContent, "")
+        $content = Get-Content -Path $path -Raw -ErrorAction SilentlyContinue
+        if ($null -ne $content) {
+            $cleaned = Clean-FinFromProfile -Content $content
+            if ($cleaned -ne $content) {
+                Set-Content -Path $path -Value $cleaned -Encoding Utf8
+                Write-Log 'SUCCESS' "Purged Fin integration from: $path"
+                $cleanedCount++
             }
-
-            Set-Content -Path $path -Value $cleanedContent.Trim() -Encoding Utf8
-            $blockRemoved = $true
         }
     }
 }
 
-if (-not $blockRemoved) {
-    Write-Host "      - No Fin integration block found in any known profile." -ForegroundColor Yellow
+if ($cleanedCount -eq 0) {
+    Write-Log 'INFO' "No active Fin integration blocks found in known profiles."
 }
 
+# --- 2. OPTIONALLY REMOVE CODE-SIGNING CERTIFICATE ---
+Write-Log 'INFO' "[2/3] Checking for Fin code-signing certificates..."
 
-# --- 2. OPTIONALLY REMOVE CERTIFICATE ---
-Write-Host "[2/3] Checking for Fin code-signing certificate..."
-
-$cert = Get-ChildItem -Path Cert:\CurrentUser\My -CodeSigningCert | Where-Object { $_.Subject -eq $certSubject } | Sort-Object -Property NotAfter -Descending | Select-Object -First 1
+$cert = Get-ChildItem -Path Cert:\CurrentUser\My -CodeSigningCert | 
+    Where-Object { $_.Subject -eq $certSubject } | 
+    Sort-Object -Property NotAfter -Descending | 
+    Select-Object -First 1
 
 if ($cert) {
-    Write-Host "      - Found certificate: '$($cert.Subject)' (Thumbprint: $($cert.Thumbprint))"
-    $choice = Read-Host "      - Do you want to remove this certificate? [y/N] "
-    if ($choice -eq 'y') {
-        Write-Host "        ... Removing certificate." -ForegroundColor Green
-        # Also check the Trusted People store
+    Write-Log 'INFO' "Found certificate: $($cert.Subject) ($($cert.Thumbprint))"
+    $shouldDelete = $RemoveCert
+
+    if (-not $shouldDelete -and -not $Force) {
+        $choice = Read-Host "Do you want to remove this certificate from your system? [y/N]"
+        $shouldDelete = ($choice -eq 'y' -or $choice -eq 'Y')
+    }
+
+    if ($shouldDelete) {
         try {
-            foreach($storeName in @("My", "TrustedPeople")) {
+            foreach ($storeName in @("My", "TrustedPeople")) {
                 $store = New-Object System.Security.Cryptography.X509Certificates.X509Store($storeName, "CurrentUser")
                 $store.Open("ReadWrite")
-                $certInStore = $store.Certificates.Find("FindByThumbprint", $cert.Thumbprint, $false)
-                if ($certInStore.Count -gt 0) {
-                     Write-Host "        ... Removing from '$storeName' store."
-                    $store.RemoveRange($certInStore)
+                $found = $store.Certificates.Find("FindByThumbprint", $cert.Thumbprint, $false)
+                if ($found.Count -gt 0) {
+                    $store.RemoveRange($found)
+                    Write-Log 'SUCCESS' "Removed certificate from '$storeName' store."
                 }
                 $store.Close()
             }
-            Write-Host "        ... Certificate successfully removed." -ForegroundColor Green
         } catch {
-             Write-Warning "An error occurred while trying to remove the certificate from all stores: $($_.Exception.Message)"
+            Write-Log 'WARN' "Could not remove certificate: $($_.Exception.Message)"
         }
     } else {
-        Write-Host "      - Certificate removal skipped."
+        Write-Log 'INFO' "Certificate removal skipped."
     }
 } else {
-    Write-Host "      - No Fin certificate found." -ForegroundColor Yellow
+    Write-Log 'INFO' "No Fin code-signing certificate found."
 }
 
-
-# --- 3. REMOVE INSTALLATION DIRECTORY ---
-Write-Host "[3/3] Removing installation directory..."
+# --- 3. SAFELY REMOVE INSTALLATION DIRECTORY ---
+Write-Log 'INFO' "[3/3] Removing installation directory..."
 
 if (Test-Path $InstallPath) {
-    Write-Host "      - Found directory: $InstallPath"
-    try {
-        Remove-Item -Path $InstallPath -Recurse -Force
-        Write-Host "      - Directory successfully removed." -ForegroundColor Green
-    } catch {
-        Write-Error "Failed to remove directory '$InstallPath': $($_.Exception.Message)"
+    $scriptDir = $PSScriptRoot
+    $runningFromInstall = ($scriptDir -and ($scriptDir.TrimEnd('\') -eq $InstallPath.TrimEnd('\')))
+
+    if ($runningFromInstall) {
+        # Delete everything other than the executing script first
+        Get-ChildItem -Path $InstallPath -Exclude 'uninstall.ps1', 'uninstall.bat' | ForEach-Object {
+            try {
+                Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
+            } catch {}
+        }
+        # Schedule deferred directory cleanup via detached cmd process
+        Start-Process -FilePath "cmd.exe" -ArgumentList "/c timeout /t 1 /nobreak >nul & rmdir /s /q `"$InstallPath`"" -WindowStyle Hidden
+        Write-Log 'SUCCESS' "Scheduled deferred cleanup of $InstallPath on process exit."
+    } else {
+        try {
+            Remove-Item -Path $InstallPath -Recurse -Force
+            Write-Log 'SUCCESS' "Removed installation directory: $InstallPath"
+        } catch {
+            Write-Log 'WARN' "Could not remove '$InstallPath': $($_.Exception.Message)"
+        }
     }
 } else {
-    Write-Host "      - Installation directory not found." -ForegroundColor Yellow
+    Write-Log 'INFO' "Installation directory does not exist: $InstallPath"
 }
 
-Write-Host ""
-Write-Host "Fin uninstallation complete." -ForegroundColor Green
-Write-Host "Please restart your PowerShell session for changes to take full effect."
+Write-Log 'SUCCESS' "=================================================================="
+Write-Log 'SUCCESS' "Fin uninstallation complete!"
+Write-Log 'INFO' "Please restart your PowerShell session for all changes to take effect."
+Write-Log 'SUCCESS' "=================================================================="

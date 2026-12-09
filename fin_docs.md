@@ -36,6 +36,8 @@ For example, when you type `ping`, the `ping` shim will first look for the nativ
 *   `history` (or `fin` with no args): Show the command history for the current session.
 *   `fin -f` or `history -f`: Show the "full" global command history from all sessions.
 *   `fin -<N>`: Retrieve the Nth-to-last command (e.g., `fin -1` gets the last command you ran).
+*   `fin --info` or `fin -i`: Reproduce the initial greeting banner, fastfetch logo, and command overview screen.
+*   `<command> -?`: Display detailed syntax, descriptions, and examples for Fin commands.
 
 ### Directory & History Navigation
 

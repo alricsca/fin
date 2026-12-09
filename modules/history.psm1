@@ -77,14 +77,48 @@ function Get-HistoryItemRelative {
     }
 }
 
+<#
+.SYNOPSIS
+    Unified command history inspector for Fin and PowerShell.
+.DESCRIPTION
+    Provides unified access to both session history and persistent cross-session history.
+    Overwrites the default 'history' alias with enhanced options.
+.PARAMETER f
+    Full history mode. Lists all commands from the persistent global history file.
+    Equivalent to --full.
+.PARAMETER RemainingArgs
+    Optional relative command index (e.g. -5 to retrieve 5th-to-last command).
+.EXAMPLE
+    history
+    Displays commands executed in the current session.
+.EXAMPLE
+    history -f
+    Displays the complete global command history across all sessions.
+.EXAMPLE
+    history --full
+    Equivalent to 'history -f'.
+.EXAMPLE
+    history -3
+    Retrieves the 3rd-to-last executed command.
+.LINK
+    fin
+#>
 function Invoke-HistoryUnified {
     [CmdletBinding()]
-    param([string[]]$RemainingArgs)
+    param(
+        [switch]$f,
+        [Parameter(ValueFromRemainingArguments = $true)]
+        [string[]]$RemainingArgs
+    )
 
-    $normalized = ConvertTo-NormalizedArgs $RemainingArgs
+    $allArgs = @()
+    if ($f) { $allArgs += '-f' }
+    if ($RemainingArgs) { $allArgs += $RemainingArgs }
+
+    $normalized = ConvertTo-NormalizedArgs $allArgs
 
     # Full history mode (-f or --full)
-    if ($normalized.Flags -contains '-f' -or $normalized.Flags -contains '--full') {
+    if ($f -or ($normalized.Flags -contains '-f') -or ($normalized.Flags -contains '--full')) {
         $history = Get-GlobalHistory
         for ($i = 0; $i -lt $history.Count; $i++) {
             Write-Output ("{0,4} {1}" -f ($i + 1), $history[$i])
@@ -104,9 +138,6 @@ function Invoke-HistoryUnified {
     Get-History
 }
 
-# Override built-in history alias cleanly
-if (Get-Alias history -ErrorAction SilentlyContinue) {
-    Remove-Item Alias:history -Force -ErrorAction SilentlyContinue
-}
-Set-Alias history Invoke-HistoryUnified -Option AllScope -Force
+# Override built-in history alias cleanly in Global scope
+Set-Alias -Name history -Value Invoke-HistoryUnified -Scope Global -Option AllScope -Force
 

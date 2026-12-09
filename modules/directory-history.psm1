@@ -64,34 +64,74 @@ function Get-FinHistory {
     return $global:FinHistory
 }
 
+<#
+.SYNOPSIS
+    Navigates forward to the next directory in Fin history.
+.DESCRIPTION
+    Moves forward in the directory history stack (similar to the browser 'Forward' button).
+    Equivalent to moving down the stack displayed by 'fin -d'.
+.EXAMPLE
+    n
+    Navigates to the next visited directory in history.
+.LINK
+    p
+.LINK
+    fin
+#>
 function n {
+    [CmdletBinding()]
+    param()
+
     $history = Get-FinHistory
     if (($history.Index + 1) -lt $history.History.Count) {
         $history.Index++
         Set-Location $history.History[$history.Index]
         $history.Save()
+    } else {
+        Write-Host "At end of directory history." -ForegroundColor DarkGray
     }
 }
 
+<#
+.SYNOPSIS
+    Navigates backward to the previous directory in Fin history.
+.DESCRIPTION
+    Moves backward in the directory history stack (similar to the browser 'Back' button).
+    Equivalent to moving up the stack displayed by 'fin -d'.
+.EXAMPLE
+    p
+    Navigates to the previously visited directory in history.
+.LINK
+    n
+.LINK
+    fin
+#>
 function p {
+    [CmdletBinding()]
+    param()
+
     $history = Get-FinHistory
     if ($history.Index -gt 0) {
         $history.Index--
         Set-Location $history.History[$history.Index]
         $history.Save()
+    } else {
+        Write-Host "At beginning of directory history." -ForegroundColor DarkGray
     }
 }
 
 # Register the engine event to automatically track directory changes.
 # This event fires just before the prompt is rendered.
-Register-EngineEvent -SourceIdentifier PowerShell.OnPromptCommand -Action {
-    $history = Get-FinHistory
-    $currentLocation = (Get-Location).ProviderPath
-    # Only update if the location has actually changed from what we have stored.
-    if ($history.History.Count -eq 0 -or $currentLocation -ne $history.History[$history.Index]) {
-        $history.Update($currentLocation)
-    }
-} | Out-Null
+if (-not (Get-EventSubscriber -SourceIdentifier 'PowerShell.OnPromptCommand' -ErrorAction SilentlyContinue)) {
+    Register-EngineEvent -SourceIdentifier PowerShell.OnPromptCommand -Action {
+        $history = Get-FinHistory
+        $currentLocation = (Get-Location).ProviderPath
+        # Only update if the location has actually changed from what we have stored.
+        if ($history.History.Count -eq 0 -or $currentLocation -ne $history.History[$history.Index]) {
+            $history.Update($currentLocation)
+        }
+    } | Out-Null
+}
 
 # Ensure 'cd' is a standard alias for Set-Location. The event hook above is what
 # robustly captures the location change, so we don't need a custom cd function.

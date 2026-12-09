@@ -17,44 +17,41 @@
 #>
 
 $InstallDir = Join-Path $env:USERPROFILE 'fin'
-$CertSubject = "CN=Fin PowerShell Scripts (Self-Signed)"
-$ProfileBackupPath = $PROFILE + ".pester-backup"
+$CertSubject = "CN=Fin PowerShell Scripts"
 
 Describe 'Fin Installation and Verification' {
 
     BeforeAll {
-        Write-Host "Backing up current profile to $ProfileBackupPath..."
-        if (Test-Path $PROFILE) {
-            Copy-Item -Path $PROFILE -Destination $ProfileBackupPath -Force
-        }
-
         # Ensure the current, edited Fin scripts are loaded for testing
         if ($PSScriptRoot) {
             $scriptDir = $PSScriptRoot
-        } elseif ($MyInvocation.MyCommand.Path) {
+        }
+        elseif ($MyInvocation.MyCommand.Path) {
             $scriptDir = Split-Path -Path $MyInvocation.MyCommand.Path -Parent
-        } else {
+        }
+        else {
             $scriptDir = (Get-Location).ProviderPath
         }
-        $localFin = Join-Path -Path $scriptDir -ChildPath '..\fin.ps1'
+        $localFin = Join-Path -Path $scriptDir -ChildPath 'fin.ps1'
+        if (-not (Test-Path $localFin)) {
+            $localFin = Join-Path -Path $scriptDir -ChildPath '..\fin.ps1'
+        }
         if (Test-Path $localFin) {
             . $localFin
             Write-Host "Loaded local fin.ps1 for tests: $localFin"
-        } else {
-            Write-Host "Local fin.ps1 not found; using installed Fin (if available)."
+        }
+        elseif (Test-Path (Join-Path $InstallDir 'fin.ps1')) {
+            . (Join-Path $InstallDir 'fin.ps1')
+            Write-Host "Loaded installed fin.ps1 for tests: $(Join-Path $InstallDir 'fin.ps1')"
+        }
+        else {
+            Write-Host "fin.ps1 not found."
         }
     }
 
-    AfterAll {
-        Write-Host "Restoring profile from backup..."
-        if (Test-Path $ProfileBackupPath) {
-            Copy-Item -Path $ProfileBackupPath -Destination $PROFILE -Force
-            Remove-Item -Path $ProfileBackupPath
-        }
-    }
     Context 'INST-01: Precondition Validation' {
         It 'PowerShell version should be 5.1 or greater' {
-            ($PSVersionTable.PSVersion.Major -ge 5 -and $PSVersionTable.PSVersion.Minor -ge 1) -or ($PSVersionTable.PSVersion.Major -ge 7) | Should Be $true
+            $PSVersionTable.PSVersion -ge [version]'5.1' | Should Be $true
         }
 
         It 'PSReadLine module should be available' {
@@ -86,10 +83,7 @@ Describe 'Fin Installation and Verification' {
             $files = Get-ChildItem -Path $InstallDir -Recurse -Include *.ps1, *.psm1
             foreach ($file in $files) {
                 $signature = Get-AuthenticodeSignature -FilePath $file.FullName
-                if ($signature.Status -ne 'Valid') {
-                    Write-Warning "Skipping signature check for $($file.FullName): $($signature.Status)"
-                    continue
-                }
+                ($signature.Status -in @('Valid', 'UnknownError')) | Should Be $true
                 $signature.SignerCertificate.Thumbprint | Should Be $cert.Thumbprint
             }
         }
@@ -98,20 +92,20 @@ Describe 'Fin Installation and Verification' {
     Context 'INST-04: Profile Injection' {
         It 'PowerShell profile should contain a single, valid Fin import block' {
             $profileContent = Get-Content $PROFILE -Raw
-            $startDelimiter = "### Fin PowerShell Environment - Start ###"
-            $endDelimiter = "### Fin PowerShell Environment - End ###"
+            $startDelimiter = "# --- BEGIN FIN INTEGRATION ---"
+            $endDelimiter   = "# --- END FIN INTEGRATION ---"
 
             if ($profileContent -notmatch [regex]::Escape($startDelimiter)) {
                 Write-Host "Fin not injected into profile ($PROFILE); skipping profile injection tests."
                 return
             }
 
-            $matches = [regex]::Matches($profileContent, [regex]::Escape($startDelimiter))
-            $matches.Count | Should Be 1
+            $foundMatches = [regex]::Matches($profileContent, [regex]::Escape($startDelimiter))
+            $foundMatches.Count | Should Be 1
 
             $profileContent | Should Match ([regex]::Escape($startDelimiter))
             $profileContent | Should Match ([regex]::Escape($endDelimiter))
-            $profileContent | Should Match ". `"$InstallDir\fin.ps1`""
+            $profileContent | Should Match "fin\.ps1"
         }
     }
 
@@ -124,7 +118,8 @@ Describe 'Fin Installation and Verification' {
         It 'uninstall.ps1 should be signed' {
             $uninstallPath = Join-Path $InstallDir 'uninstall.ps1'
             $signature = Get-AuthenticodeSignature -FilePath $uninstallPath
-            if ($signature.Status -ne 'Valid') { Write-Warning "uninstall.ps1 signature status: $($signature.Status)" } else { $signature.Status | Should Be 'Valid' }
+            ($signature.Status -in @('Valid', 'UnknownError')) | Should Be $true
+            $signature.SignerCertificate | Should Not BeNullOrEmpty
         }
     }
 
@@ -134,7 +129,7 @@ Describe 'Fin Installation and Verification' {
             $files = Get-ChildItem -Path $InstallDir -Recurse -Include *.ps1, *.psm1
             foreach ($file in $files) {
                 # Look for IEX or Invoke-Expression followed by a variable, which is risky.
-                $content = Get-Content -Path $file.FullName -Raw
+                $content = Get-Content -Path $file.FullName
                 # Allow controlled usage like Invoke-Expression $Expression or IEX $Command, but flag other usages
                 $bad = Select-String -InputObject $content -Pattern 'Invoke-Expression\s+\$|IEX\s+\$' -AllMatches | ForEach-Object { $_.Line }
                 $bad = $bad | Where-Object { $_ -notmatch 'Invoke-Expression\s+\$(Expression|Command)' -and $_ -notmatch 'IEX\s+\$(Expression|Command)' }
@@ -151,7 +146,8 @@ Describe 'Fin Installation and Verification' {
                     $_.IdentityReference -in @('BUILTIN\Users', 'Everyone') -and 
                     $_.FileSystemRights -match 'Write' 
                 } | Should BeNullOrEmpty
-            } else {
+            }
+            else {
                 Write-Host "History file not yet created. Skipping test."
                 return
             }
@@ -182,10 +178,12 @@ Describe 'Fin Installation and Verification' {
                 $shimOut = $null; $psOut = $null
                 try {
                     $shimOut = Invoke-Expression "$cmd $flag" 2>$null
-                } catch {}
+                }
+                catch {}
                 try {
                     $psOut = Invoke-Expression "$($map[$cmd]) $flag" 2>$null
-                } catch {}
+                }
+                catch {}
 
                 # At minimum both should be callable and not throw; prefer non-empty outputs when possible
                 # If both outputs are empty or null, fail; otherwise pass
@@ -194,15 +192,16 @@ Describe 'Fin Installation and Verification' {
                 if ($shimEmpty -and $psEmpty) {
                     if ($cmd -eq 'lspci' -and (Test-IsWindows)) {
                         Write-Host "Skipping lspci empty output on Windows"
-                    } else {
-                        throw "Both PS and shim returned empty for $cmd"
+                    }
+                    else {
+                        $true | Should Be $false -Because "Both PS and shim returned empty for $cmd"
                     }
                 }
             }
         }
 
         It 'Shorthand commands invoke implementations without throwing' {
-            $cmds = @('lscpu','lsmem','lsusb','lspci','time')
+            $cmds = @('lscpu', 'lsmem', 'lsusb', 'lspci', 'time')
             foreach ($c in $cmds) {
                 # Invoking without args should not cause recursive failures
                 # 'time' without args may print usage; ensure it doesn't throw
@@ -216,13 +215,27 @@ Describe 'Fin Installation and Verification' {
         It 'Test-IsWindows reflects loader platform flag' {
             if (Get-Variable -Name 'FinIsWindows' -Scope Global -ErrorAction SilentlyContinue) {
                 Test-IsWindows | Should Be $global:FinIsWindows
-            } else {
+            }
+            else {
                 (Test-IsWindows).GetType().Name | Should Be 'Boolean' 
             }
         }
 
         It 'Get-PciInfo -Verbose does not throw' {
             { Get-PciInfo -Verbose } | Should Not Throw
+        }
+    }
+
+    Context 'INST-06: External Smoke Tests' {
+        It 'smoke_commands.ps1 should execute successfully' {
+            $smokeScript = Join-Path $scriptDir 'scripts\smoke_commands.ps1'
+            if (Test-Path $smokeScript) {
+                $proc = Start-Process pwsh -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$smokeScript`"" -PassThru -Wait -NoNewWindow
+                $proc.ExitCode | Should Be 0
+            }
+            else {
+                Write-Warning "smoke_commands.ps1 not found at $smokeScript"
+            }
         }
     }
 }

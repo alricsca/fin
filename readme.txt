@@ -4,83 +4,112 @@
 
 ## What is Fin?
 
-Fin is a single-file PowerShell script (`fin.ps1`) that enhances your PowerShell
-experience by adding features and commands inspired by the Fish shell. It aims
-to provide a more ergonomic and powerful command-line environment without
-requiring non-native tools like WSL or Cygwin.
+Fin is a modular PowerShell enhancement suite that brings the ergonomics and
+key features of the Fish shell to a Windows-native environment. It is compatible
+with both Windows PowerShell 5.1 (Desktop) and PowerShell 7+ (Core/Insider).
 
-It is designed to be sourced directly from your PowerShell profile, making it
-easy to install and manage.
+Fin operates entirely on native PowerShell modules, .NET classes, and Windows APIs
+without requiring WSL or Cygwin.
+
+It consists of:
+*   `fin.ps1`: The primary loader, environment initializer, and command dispatcher.
+*   `modules/`: Discrete modules for directory history, command history, Unix shims,
+    display utilities, preferences, and system info.
+*   `Posh-Init.ps1`: Dynamic oh-my-posh prompt integration.
+*   Automated installer and uninstaller scripts with Authenticode code-signing.
+
+## Prerequisites & Dependencies
+
+The following dependencies are mandatory and managed by the installer:
+1.  **PSReadLine** (PowerShell module for enhanced command-line editing and history).
+2.  **oh-my-posh** (Installed via winget for prompt theming).
+3.  **fastfetch** (Installed via winget for high-performance system greeting).
+
+> Note: If any required dependency cannot be acquired or verified, the automated
+> installer will roll back all modifications and abort with clear instructions.
 
 ## Key Features
 
 *   **Directory History Navigation:**
-    *   `fin`: Display the list of visited directories.
+    *   `fin -d`: Display the list of visited directories.
     *   `n`: Navigate to the *next* directory in your history.
     *   `p`: Navigate to the *previous* directory in your history.
     *   `cd ..`, `cd ...`, `cd ....`: Go up multiple directory levels.
     *   `cd -`: Go back to the last directory you were in.
 
-*   **Enhanced Command History:**
-    *   `history`: Shows the standard PowerShell session history.
-    *   `history -f`: Shows the complete, persisted command history from your
-      entire PowerShell usage.
-    *   `full-history`: An alias for `history -f`.
+*   **Enhanced Command History & Status:**
+    *   `history` / `fin`: Shows the standard PowerShell session history.
+    *   `history -f` / `fin -f` / `fin --full`: Shows the complete, persistent global command history.
+    *   `fin -<N>`: Retrieves the Nth-to-last command run across sessions.
+    *   `fin --info` / `fin -i`: Reproduces the initial welcome greeting and system info screen.
+    *   `<command> -?`: Displays comprehensive syntax, descriptions, and examples for Fin commands.
 
-*   **Unix/Linux Commands on Windows:**
-    *   Provides PowerShell-native versions of common commands like `ls`, `grep`,
-      `touch`, `rm`, `cp`, `mv`, `mkdir`, `cat`, `pwd`, `which`.
-    *   Includes enhanced, cross-platform shims for `dig`, `netstat`, `ip`,
-      `top`, `ping`, `ps`, `df`, `du`, `wc`, `head`, `tail`, and more.
-
-*   **Custom Help:**
-    *   `man fin`: Displays a custom help page for the Fin script itself.
-    *   `man <command>`: For any other command, it calls the standard PowerShell
-      `Get-Help`.
+*   **Unix/Linux Commands on Windows (Smart Shims):**
+    *   PowerShell-native implementations and wrappers for: `ls`, `grep`, `touch`,
+        `rm`, `cp`, `mv`, `mkdir`, `cat`, `pwd`, `which`, `head`, `tail` (with `-f`),
+        `wc`, `df`, `du`, `tar`, `gzip`, `gunzip`.
+    *   Cross-platform network tools: `curl`, `wget`, `ping`, `dig`, `netstat`, `ip`.
+    *   Process management: `ps`, `top`, `pkill`, `jobs`, `bg`, `fg`.
+    *   Text processing: `awk`, `sed`, `tr`, `xargs`, `seq`, `yes`, `base64`,
+        `md5sum`, `sha1sum`, `sha256sum`.
 
 *   **System Information:**
-    *   `sysinfo`: A convenient command to show CPU, Memory, USB, and PCI
-      device information.
-    *   `lscpu`, `lsmem`, `lsusb`, `lspci`: Individual info commands that work on
-      Windows and fall back to native Linux tools if available.
+    *   `sysinfo`: Displays a comprehensive summary of CPU, memory, USB, and PCI devices.
+    *   `lscpu`, `lsmem`, `lsusb`, `lspci`: Granular system inspection commands.
 
-> Tip: For best monospace rendering (and ligatures in supporting fonts), set
-> your terminal or editor font to **FiraCode** or **UbuntuMono**. The
-> `Fin.code-workspace` already suggests `"FiraCode, UbuntuMono, monospace"` for
-> VS Code; note that PowerShell profiles cannot reliably change terminal font
-> settings across environments.
-    *   `funced`/`funcsave`: Edit and save functions in your current session.
-    *   `reload`: Reload your PowerShell profile after making changes.
+*   **Live Editing & Helpers:**
+    *   `funced <name>` / `funcsave <name>`: Edit and persist session functions.
+    *   `reload`: Reloads your profile and environment cleanly.
+    *   `man <command>` / `man fin`: View help topics or the Fin manual.
 
-## Installation
+> Tip: For optimal monospace rendering and glyphs/ligatures, set your terminal
+> font to **FiraCode** or **UbuntuMono**.
 
-1.  Place the `fin.ps1` script in a permanent location on your computer (e.g.,
-    `C:\Users\YourUser\Documents\PowerShell\Fin\fin.ps1`).
+## Installation (Automated - Recommended)
 
-2.  Find the path to your PowerShell profile. You can do this by running the
-    following command in PowerShell:
-    ```powershell
-    echo $PROFILE
+The automated installer configures dependencies, copies all necessary modules to
+`%USERPROFILE%\fin`, provisions a trusted self-signed code-signing certificate,
+and safely injects the Fin loader into your PowerShell profiles:
+
+1.  Open PowerShell or Command Prompt in the Fin directory.
+2.  Run the batch installer:
+    ```cmd
+    install_fin.bat
     ```
-
-3.  If the file doesn't exist, create it:
+    Or run via PowerShell:
     ```powershell
-    New-Item -Path $PROFILE -ItemType File -Force
+    .\install.ps1
     ```
+3.  The installer automatically detects both Windows PowerShell 5.1 and PowerShell 7+
+    environments (including VS Code profiles), injects an idempotent integration block,
+    and signs the scripts to ensure compatibility with `RemoteSigned` and `AllSigned`
+    execution policies.
+4.  Restart your terminal or run `reload` to activate Fin.
 
-4.  Open your profile script in a text editor (e.g., `notepad $PROFILE`).
+> Warning: Avoid manually adding `. fin.ps1` lines to your profile. Manual entries
+> will bypass the managed integration block and cause double-entry errors.
 
-5.  Add the following line to your profile, making sure to update the path to
-    where you saved `fin.ps1`:
+## Uninstallation
+
+To cleanly remove Fin from your system:
+
+1.  Run the uninstaller batch file:
+    ```cmd
+    uninstall.bat
+    ```
+    Or run directly from PowerShell:
     ```powershell
-    . C:\Path\To\Your\fin.ps1
+    .\uninstall.ps1
     ```
+2.  The uninstaller purges all Fin integration blocks across all PowerShell 5.1
+    and 7+ profile locations, removes invalid signature blocks, optionally prompts
+    to remove the local code-signing certificate, and removes the `%USERPROFILE%\fin`
+    directory.
 
-6.  Restart your PowerShell session or run `. $PROFILE` to load the script.
+## Help & Documentation
 
-## Help
-
-For more detailed information about the commands and features of Fin, run:
+For complete command references and options, run:
 ```powershell
 man fin
 ```
+Or view `fin_docs.md` directly in the project directory.

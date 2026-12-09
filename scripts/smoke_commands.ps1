@@ -32,7 +32,7 @@ $results = @()
 foreach ($t in $tests) {
     Write-Host "Testing: $($t.Name) -> $($t.Cmd)" -ForegroundColor Cyan
     $job = Start-Job -ScriptBlock {
-        param($rootPath, $cmd)
+        param($rootPath, $Command)
         try {
             Set-Location $rootPath
         } catch {}
@@ -41,7 +41,7 @@ foreach ($t in $tests) {
             try { . (Join-Path $rootPath 'fin.ps1') } catch { }
         }
         try {
-            $out = Invoke-Expression $cmd 2>&1 | ForEach-Object { $_ }
+            $out = Invoke-Expression $Command 2>&1 | ForEach-Object { $_ }
             $obj = [PSCustomObject]@{ Passed = $true; Output = $out -join "`n"; Error = $null }
             return $obj
         } catch {

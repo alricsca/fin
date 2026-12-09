@@ -1,6 +1,6 @@
-﻿<#
+<#
 .SYNOPSIS
-  PowerShell implementations of common Unix/Linux commands for Fin.
+PowerShell implementations of common Unix/Linux commands for Fin.
 #>
 
 <#
@@ -14,10 +14,10 @@
 function Select-Awk {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory=$true, Position=0)]
+        [Parameter(Mandatory = $true, Position = 0)]
         [string]$Expression,
 
-        [Parameter(ValueFromPipeline=$true)]
+        [Parameter(ValueFromPipeline = $true)]
         [string]$InputObject,
 
         [string]$FilePath
@@ -58,7 +58,7 @@ function Select-Awk {
 function Get-Dig {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory=$true)]
+        [Parameter(Mandatory = $true)]
         [string]$Name,
         [string]$Type = "A",
         [string]$Server
@@ -74,7 +74,8 @@ function Get-Dig {
         foreach ($result in $results) {
             Write-Host "$($result.Name)`t`t$($result.TTL)`tIN`t$($result.Type)`t$($result.IPAddress)"
         }
-    } catch {
+    }
+    catch {
         Write-Error "DNS resolution failed: $($_.Exception.Message)"
     }
 }
@@ -137,7 +138,8 @@ function Get-IpEnhanced {
                 Write-Host "$($ip.InterfaceAlias): $($ip.IPAddress)" -ForegroundColor $global:FinPreferences.Colors.Success
             }
         }
-    } else {
+    }
+    else {
         if ($Interface) { $ipAddresses = $ipAddresses | Where-Object { $_.InterfaceAlias -like "*$Interface*" } }
         $ipAddresses | Format-Table InterfaceAlias, AddressFamily, IPAddress, PrefixLength -AutoSize
     }
@@ -153,17 +155,17 @@ function Get-IpEnhanced {
 #>
 function Get-TopEnhanced {
     [CmdletBinding()]
-    param([int]$Count = 10,[switch]$Continuous,[int]$Delay = 3)
+    param([int]$Count = 10, [switch]$Continuous, [int]$Delay = 3)
     do {
         Clear-Host
         Write-Host "Process TOP (Refreshing every ${Delay}s) - Press Ctrl+C to exit" -ForegroundColor $global:FinPreferences.Colors.Info
         Write-Host ("=" * 80) -ForegroundColor $global:FinPreferences.Colors.Info
         $processes = Get-Process |
-            Select-Object Name, CPU, WorkingSet, Id,
-                @{Name="CPU(s)"; Expression={[math]::Round($_.CPU, 2)}},
-                @{Name="MEM(MB)"; Expression={[math]::Round($_.WorkingSet / 1MB, 2)}} |
-            Sort-Object CPU -Descending |
-            Select-Object -First $Count
+        Select-Object Name, CPU, WorkingSet, Id,
+        @{Name = "CPU(s)"; Expression = { [math]::Round($_.CPU, 2) } },
+        @{Name = "MEM(MB)"; Expression = { [math]::Round($_.WorkingSet / 1MB, 2) } } |
+        Sort-Object CPU -Descending |
+        Select-Object -First $Count
         $processes | Format-Table -AutoSize
         $cpuUsage = (Get-CimInstance -ClassName Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
         $memory = Get-CimInstance -ClassName Win32_OperatingSystem
@@ -187,8 +189,8 @@ function Get-TopEnhanced {
 function Test-PingEnhanced {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory=$true, Position=0)][string]$Target,
-        [Parameter(Position=1)][int]$Count = 4,
+        [Parameter(Mandatory = $true, Position = 0)][string]$Target,
+        [Parameter(Position = 1)][int]$Count = 4,
         [switch]$Continuous,
         [int]$Timeout = 1000
     )
@@ -199,10 +201,11 @@ function Test-PingEnhanced {
 
     do {
         try {
-            $result = Test-Connection -ComputerName $Target -Count 1 -TimeoutSeconds ($Timeout/1000) -ErrorAction Stop
+            $result = Test-Connection -ComputerName $Target -Count 1 -TimeoutSeconds ($Timeout / 1000) -ErrorAction Stop
             $pingCount++; $successCount++; $totalTime += $result.ResponseTime
             Write-Host ("Reply from {0}: bytes={1} time={2}ms TTL={3}" -f $result.Address, $result.BufferSize, $result.ResponseTime, $result.ResponseTimeToLive) -ForegroundColor $global:FinPreferences.Colors.Success
-        } catch {
+        }
+        catch {
             Write-Host "Request timed out." -ForegroundColor $global:FinPreferences.Colors.Error
             $pingCount++
         }
@@ -230,7 +233,7 @@ function Test-PingEnhanced {
 #>
 function Get-ProcessEnhanced {
     [CmdletBinding()]
-    param([string]$Name,[switch]$Full)
+    param([string]$Name, [switch]$Full)
     if ($Name) { $processes = Get-Process -Name "*$Name*" -ErrorAction SilentlyContinue } else { $processes = Get-Process }
     if ($Full) { $processes | Format-Table Id, Name, CPU, WorkingSet, Responding, StartTime -AutoSize }
     else { $processes | Format-Table Id, Name, CPU, WorkingSet -AutoSize }
@@ -246,7 +249,7 @@ function Get-ProcessEnhanced {
 #>
 function Get-DiskFree {
     [CmdletBinding()]
-    param([switch]$HumanReadable,[string]$Drive)
+    param([switch]$HumanReadable, [string]$Drive)
     if ($Drive) { $drives = Get-PSDrive -Name $Drive -ErrorAction SilentlyContinue }
     else { $drives = Get-PSDrive | Where-Object { $_.Provider -like "*FileSystem*" } }
     foreach ($drive in $drives) {
@@ -258,7 +261,8 @@ function Get-DiskFree {
                 $freeGB = [math]::Round($drive.Free / 1GB, 2)
                 $totalGB = [math]::Round($total / 1GB, 2)
                 Write-Host ("{0} {1,-8} {2,6}GB {3,6}GB {4,6}GB {5,3}% {6}" -f $drive.Name, $drive.Provider, $usedGB, $freeGB, $totalGB, $usedPercent, $drive.Root)
-            } else {
+            }
+            else {
                 Write-Host ("{0} {1,-8} {2,10} {3,10} {4,10} {5,3}% {6}" -f $drive.Name, $drive.Provider, $drive.Used, $drive.Free, $total, $usedPercent, $drive.Root)
             }
         }
@@ -275,10 +279,10 @@ function Get-DiskFree {
 #>
 function Get-DiskUsage {
     [CmdletBinding()]
-    param([string]$Path = ".",[switch]$HumanReadable,[int]$Depth = 2)
+    param([string]$Path = ".", [switch]$HumanReadable, [int]$Depth = 2)
 
     function Get-FolderSize {
-        param([string]$FolderPath,[int]$CurrentDepth = 0)
+        param([string]$FolderPath, [int]$CurrentDepth = 0)
         if ($CurrentDepth -gt $Depth) { return 0 }
         $size = 0
         try {
@@ -286,7 +290,8 @@ function Get-DiskUsage {
             foreach ($file in $files) { $size += $file.Length }
             $subdirs = Get-ChildItem -Path $FolderPath -Directory -ErrorAction SilentlyContinue
             foreach ($dir in $subdirs) { $size += Get-FolderSize -FolderPath $dir.FullName -CurrentDepth ($CurrentDepth + 1) }
-        } catch { }
+        }
+        catch { }
         return $size
     }
 
@@ -297,7 +302,8 @@ function Get-DiskUsage {
         elseif ($totalSize -ge 1MB) { $displaySize = [math]::Round($totalSize / 1MB, 2); $unit = "MB" }
         else { $displaySize = [math]::Round($totalSize / 1KB, 2); $unit = "KB" }
         Write-Host "$displaySize$unit`t$fullPath"
-    } else {
+    }
+    else {
         Write-Host "$totalSize`t$fullPath"
     }
 }
@@ -312,7 +318,7 @@ function Get-DiskUsage {
 #>
 function Get-WordCount {
     [CmdletBinding()]
-    param([string]$File,[switch]$Lines,[switch]$Words,[switch]$Characters)
+    param([string]$File, [switch]$Lines, [switch]$Words, [switch]$Characters)
     if ($File) { $content = Get-Content -Path $File -Raw } else { $content = $Input | Out-String }
     $lineCount = 0; $wordCount = 0; $charCount = 0
     if ($content) {
@@ -336,7 +342,7 @@ function Get-WordCount {
 #>
 function Get-Head { 
     [CmdletBinding()] 
-    param([string]$File,[int]$Lines = 10) 
+    param([string]$File, [int]$Lines = 10) 
     if ($File) { Get-Content -Path $File -TotalCount $Lines } else { $input | Select-Object -First $Lines } 
 }
 
@@ -350,14 +356,14 @@ function Get-Head {
 #>
 function Get-Tail {
     [CmdletBinding()]
-    param([string]$File,[int]$Lines = 10,[switch]$Follow)
+    param([string]$File, [int]$Lines = 10, [switch]$Follow)
     if ($File -and $Follow) {
         $position = 0
         do {
             if (Test-Path $File) {
                 $content = Get-Content -Path $File
                 if ($content.Count -gt $position) {
-                    $content[$position..($content.Count-1)] | ForEach-Object { $_ }
+                    $content[$position..($content.Count - 1)] | ForEach-Object { $_ }
                     $position = $content.Count
                 }
             }
@@ -381,7 +387,7 @@ function Get-Tail {
 function Get-TimeCommand {
     [CmdletBinding()]
     param(
-        [Parameter(ValueFromRemainingArguments=$true)]
+        [Parameter(ValueFromRemainingArguments = $true)]
         [object[]]$CommandParts
     )
 
@@ -389,18 +395,22 @@ function Get-TimeCommand {
     $script = $null
     if ($CommandParts -and $CommandParts.Count -eq 1 -and ($CommandParts[0] -is [ScriptBlock])) {
         $script = $CommandParts[0]
-    } elseif ($CommandParts -and $CommandParts.Count -gt 0 -and ($CommandParts[0] -is [ScriptBlock])) {
+    }
+    elseif ($CommandParts -and $CommandParts.Count -gt 0 -and ($CommandParts[0] -is [ScriptBlock])) {
         $script = $CommandParts[0]
-    } elseif ($CommandParts -and $CommandParts.Count -gt 0) {
+    }
+    elseif ($CommandParts -and $CommandParts.Count -gt 0) {
         # Join tokens into a single command string and compile as scriptblock
         $scriptText = ($CommandParts -join ' ')
         try {
             $script = [ScriptBlock]::Create($scriptText)
-        } catch {
+        }
+        catch {
             Write-Warning "Failed to compile command to scriptblock: $($_.Exception.Message)"
             return
         }
-    } else {
+    }
+    else {
         Write-Warning "Usage: time { <scriptblock> } or time <command> [args]"
         return
     }
@@ -418,7 +428,7 @@ function Get-TimeCommand {
 #>
 function Get-CurlRequest { 
     [CmdletBinding()] 
-    param([Parameter(Mandatory=$true)][string]$Uri,[string]$OutFile,[switch]$Silent) 
+    param([Parameter(Mandatory = $true)][string]$Uri, [string]$OutFile, [switch]$Silent) 
     $params = @{ Uri = $Uri; UseBasicParsing = $true }; 
     if ($OutFile) { $params.OutFile = $OutFile }; 
     if ($Silent) { $params.Verbose = $false }; 
@@ -435,7 +445,7 @@ function Get-CurlRequest {
 #>
 function Get-WgetRequest { 
     [CmdletBinding()] 
-    param([Parameter(Mandatory=$true)][string]$Uri,[string]$OutFile,[switch]$Quiet) 
+    param([Parameter(Mandatory = $true)][string]$Uri, [string]$OutFile, [switch]$Quiet) 
     $params = @{ Uri = $Uri; UseBasicParsing = $true }; 
     if ($OutFile) { $params.OutFile = $OutFile }; 
     Invoke-WebRequest @params 
@@ -452,20 +462,21 @@ function Get-WgetRequest {
 function Convert-Tr {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory=$true, Position=0)]
+        [Parameter(Mandatory = $true, Position = 0)]
         [string]$Set1,
 
-        [Parameter(Mandatory=$true, Position=1)]
+        [Parameter(Mandatory = $true, Position = 1)]
         [string]$Set2,
 
-        [Parameter(ValueFromPipeline=$true)]
+        [Parameter(ValueFromPipeline = $true)]
         [string]$InputObject
     )
 
     process {
         if ($Set1 -eq $Set2) {
             $InputObject
-        } else {
+        }
+        else {
             $charArray = $InputObject.ToCharArray()
             for ($i = 0; $i -lt $charArray.Length; $i++) {
                 $index = $Set1.IndexOf($charArray[$i])
@@ -489,10 +500,10 @@ function Convert-Tr {
 function Select-Sed {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory=$true, Position=0)]
+        [Parameter(Mandatory = $true, Position = 0)]
         [string]$Expression,
 
-        [Parameter(ValueFromPipeline=$true)]
+        [Parameter(ValueFromPipeline = $true)]
         [string]$InputObject,
 
         [string]$File
@@ -511,11 +522,13 @@ function Select-Sed {
             foreach ($line in $allInput) {
                 if ($global) {
                     $line -replace $pattern, $replacement
-                } else {
+                }
+                else {
                     $line -replace $pattern, $replacement, 1
                 }
             }
-        } else {
+        }
+        else {
             Write-Warning "Only 's' command is implemented in sed."
             $allInput
         }
@@ -536,7 +549,8 @@ function Get-Weather {
     try {
         $url = "https://wttr.in/$City?format=3"
         Invoke-RestMethod -Uri $url
-    } catch {
+    }
+    catch {
         Write-Error "Failed to retrieve weather for $City."
     }
 }
@@ -552,10 +566,10 @@ function Get-Weather {
 function sudo {
     [CmdletBinding()]
     param (
-        [Parameter(Mandatory=$true, Position=0)]
+        [Parameter(Mandatory = $true, Position = 0)]
         [string]$Command,
 
-        [Parameter(Position=1)]
+        [Parameter(Position = 1)]
         [string[]]$Arguments
     )
 
@@ -566,7 +580,8 @@ function sudo {
         $psi.Verb = "RunAs"
         $process = [System.Diagnostics.Process]::Start($psi)
         $process.WaitForExit()
-    } else {
+    }
+    else {
         Invoke-Expression "$Command $Arguments"
     }
 }
@@ -582,7 +597,7 @@ function sudo {
 function su {
     [CmdletBinding()]
     param (
-        [Parameter(Mandatory=$true, Position=0)]
+        [Parameter(Mandatory = $true, Position = 0)]
         [string]$User
     )
 
@@ -603,7 +618,7 @@ Set-Alias -Name su -Value su -Scope Global -Force
 function gzip {
     [CmdletBinding()]
     param (
-        [Parameter(Mandatory=$true, ValueFromPipeline=$true)]
+        [Parameter(Mandatory = $true, ValueFromPipeline = $true)]
         [string]$Path
     )
 
@@ -621,7 +636,7 @@ function gzip {
 function gunzip {
     [CmdletBinding()]
     param (
-        [Parameter(Mandatory=$true, ValueFromPipeline=$true)]
+        [Parameter(Mandatory = $true, ValueFromPipeline = $true)]
         [string]$Path
     )
 
@@ -632,10 +647,10 @@ function gunzip {
 function scp {
     [CmdletBinding()]
     param (
-        [Parameter(Mandatory=$true)]
+        [Parameter(Mandatory = $true)]
         [string]$Source,
 
-        [Parameter(Mandatory=$true)]
+        [Parameter(Mandatory = $true)]
         [string]$Destination
     )
 
@@ -667,79 +682,189 @@ Set-Alias -Name uptime -Value Get-Uptime -Scope Global -Force
 
 
 # Process Management Commands
+<#
+.SYNOPSIS
+    Terminates processes matching a specified process name.
+.DESCRIPTION
+    Stops all running processes whose Name matches the provided string.
+.PARAMETER Name
+    Process name to terminate (e.g. 'notepad').
+.EXAMPLE
+    pkill notepad
+#>
 function pkill {
     [CmdletBinding()]
-    param([Parameter(Mandatory=$true)][string]$Name)
+    param([Parameter(Mandatory = $true)][string]$Name)
     Get-Process -Name $Name -ErrorAction SilentlyContinue | Stop-Process
 }
 
+<#
+.SYNOPSIS
+    Displays PowerShell background jobs in the current session.
+.DESCRIPTION
+    Lists all background jobs, status, and job IDs.
+.EXAMPLE
+    jobs
+.LINK
+    bg
+.LINK
+    fg
+#>
 function jobs {
     [CmdletBinding()]
     param()
     Get-Job
 }
 
+<#
+.SYNOPSIS
+    Resumes a suspended background job in the background.
+.DESCRIPTION
+    Resumes suspended jobs, mimicking Unix 'bg'. If no JobId is provided,
+    resumes the first suspended job found.
+.PARAMETER JobId
+    Specific Job ID to resume.
+.EXAMPLE
+    bg
+.EXAMPLE
+    bg 2
+.LINK
+    jobs
+.LINK
+    fg
+#>
 function bg {
     [CmdletBinding()]
     param([int]$JobId = -1)
     if ($JobId -eq -1) {
         $job = Get-Job -State Suspended | Select-Object -First 1
         if ($job) { Resume-Job $job } else { Write-Warning "No suspended jobs found" }
-    } else {
+    }
+    else {
         Resume-Job -Id $JobId
     }
 }
 
+<#
+.SYNOPSIS
+    Brings a background job to the foreground and waits for completion.
+.DESCRIPTION
+    Receives and waits for results from a background job, mimicking Unix 'fg'.
+.PARAMETER JobId
+    Specific Job ID to bring to foreground.
+.EXAMPLE
+    fg
+.EXAMPLE
+    fg 1
+.LINK
+    jobs
+.LINK
+    bg
+#>
 function fg {
     [CmdletBinding()]
     param([int]$JobId = -1)
     if ($JobId -eq -1) {
         $job = Get-Job -State Running, Suspended | Select-Object -First 1
         if ($job) { Receive-Job -Job $job -Wait } else { Write-Warning "No jobs found" }
-    } else {
+    }
+    else {
         Receive-Job -Id $JobId -Wait
     }
 }
 
 # Hash Commands
+<#
+.SYNOPSIS
+    Computes and displays MD5 message digest for a file.
+.PARAMETER File
+    Path to the target file.
+.EXAMPLE
+    md5sum ./archive.zip
+.LINK
+    sha1sum
+.LINK
+    sha256sum
+#>
 function md5sum {
     [CmdletBinding()]
-    param([Parameter(Mandatory=$true)][string]$File)
+    param([Parameter(Mandatory = $true)][string]$File)
     if (Test-Path $File) {
         $hash = Get-FileHash -Path $File -Algorithm MD5
         Write-Output "$($hash.Hash.ToLower())  $File"
-    } else {
+    }
+    else {
         Write-Error "File not found: $File"
     }
 }
 
+<#
+.SYNOPSIS
+    Computes and displays SHA1 hash digest for a file.
+.PARAMETER File
+    Path to the target file.
+.EXAMPLE
+    sha1sum ./document.pdf
+.LINK
+    md5sum
+.LINK
+    sha256sum
+#>
 function sha1sum {
     [CmdletBinding()]
-    param([Parameter(Mandatory=$true)][string]$File)
+    param([Parameter(Mandatory = $true)][string]$File)
     if (Test-Path $File) {
         $hash = Get-FileHash -Path $File -Algorithm SHA1
         Write-Output "$($hash.Hash.ToLower())  $File"
-    } else {
+    }
+    else {
         Write-Error "File not found: $File"
     }
 }
 
+<#
+.SYNOPSIS
+    Computes and displays SHA256 cryptographic hash digest for a file.
+.PARAMETER File
+    Path to the target file.
+.EXAMPLE
+    sha256sum ./installer.msi
+.LINK
+    md5sum
+.LINK
+    sha1sum
+#>
 function sha256sum {
     [CmdletBinding()]
-    param([Parameter(Mandatory=$true)][string]$File)
+    param([Parameter(Mandatory = $true)][string]$File)
     if (Test-Path $File) {
         $hash = Get-FileHash -Path $File -Algorithm SHA256
         Write-Output "$($hash.Hash.ToLower())  $File"
-    } else {
+    }
+    else {
         Write-Error "File not found: $File"
     }
 }
 
 # Encoding/Decoding
+<#
+.SYNOPSIS
+    Base64 encodes or decodes text and binary files.
+.PARAMETER InputObject
+    Pipeline string to encode or decode.
+.PARAMETER Decode
+    Switches operation to base64 decoding.
+.PARAMETER File
+    Path to file to encode or decode.
+.EXAMPLE
+    "Secret" | base64
+.EXAMPLE
+    "U2VjcmV0" | base64 -Decode
+#>
 function base64 {
     [CmdletBinding()]
     param(
-        [Parameter(ValueFromPipeline=$true)]
+        [Parameter(ValueFromPipeline = $true)]
         [string]$InputObject,
         [switch]$Decode,
         [string]$File
@@ -749,15 +874,18 @@ function base64 {
         if ($Decode) {
             $bytes = [Convert]::FromBase64String((Get-Content -Path $File -Raw))
             [System.Text.Encoding]::UTF8.GetString($bytes)
-        } else {
+        }
+        else {
             $bytes = [System.Text.Encoding]::UTF8.GetBytes((Get-Content -Path $File -Raw))
             [Convert]::ToBase64String($bytes)
         }
-    } else {
+    }
+    else {
         if ($Decode) {
             $bytes = [Convert]::FromBase64String($InputObject)
             [System.Text.Encoding]::UTF8.GetString($bytes)
-        } else {
+        }
+        else {
             $bytes = [System.Text.Encoding]::UTF8.GetBytes($InputObject)
             [Convert]::ToBase64String($bytes)
         }
@@ -765,6 +893,25 @@ function base64 {
 }
 
 # Shell-like Commands
+<#
+.SYNOPSIS
+    Fish-like alias manager for listing and creating aliases.
+.DESCRIPTION
+    When invoked without parameters, lists user-defined aliases in a table.
+    When invoked with Name and Value, sets a global alias.
+.PARAMETER Name
+    Name of the alias.
+.PARAMETER Value
+    Target command or function definition.
+.EXAMPLE
+    alias
+    Lists active aliases.
+.EXAMPLE
+    alias ll 'ls -l'
+    Defines alias 'll'.
+.LINK
+    unalias
+#>
 function alias {
     [CmdletBinding()]
     param(
@@ -774,44 +921,98 @@ function alias {
     
     if ($Name -and $Value) {
         Set-Alias -Name $Name -Value $Value -Scope Global
-    } else {
+    }
+    else {
         Get-Alias | Where-Object { $_.Source -notlike "*.dll" } | Format-Table Name, Definition -AutoSize
     }
 }
 
+<#
+.SYNOPSIS
+    Removes an alias from the current PowerShell session.
+.PARAMETER Name
+    Name of the alias to remove.
+.EXAMPLE
+    unalias ll
+.LINK
+    alias
+#>
 function unalias {
     [CmdletBinding()]
-    param([Parameter(Mandatory=$true)][string]$Name)
+    param([Parameter(Mandatory = $true)][string]$Name)
     Remove-Item -Path Alias:$Name -Force -ErrorAction SilentlyContinue
 }
 
+<#
+.SYNOPSIS
+    Sets an environment variable in the current session.
+.PARAMETER Name
+    Name of the environment variable.
+.PARAMETER Value
+    Value to assign to the environment variable.
+.EXAMPLE
+    export EDITOR notepad
+.LINK
+    unset
+#>
 function export {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory=$true)]
+        [Parameter(Mandatory = $true)]
         [string]$Name,
         
-        [Parameter(Mandatory=$true)]
+        [Parameter(Mandatory = $true)]
         [string]$Value
     )
     Set-Item -Path Env:$Name -Value $Value
 }
 
+<#
+.SYNOPSIS
+    Removes an environment variable from the current session.
+.PARAMETER Name
+    Name of the environment variable to delete.
+.EXAMPLE
+    unset EDITOR
+.LINK
+    export
+#>
 function unset {
     [CmdletBinding()]
-    param([Parameter(Mandatory=$true)][string]$Name)
+    param([Parameter(Mandatory = $true)][string]$Name)
     Remove-Item -Path Env:$Name -Force -ErrorAction SilentlyContinue
 }
 
+<#
+.SYNOPSIS
+    Dot-sources and executes a PowerShell script file in the current scope.
+.PARAMETER File
+    Path to the script file.
+.EXAMPLE
+    source ./script.ps1
+#>
 function source {
     [CmdletBinding()]
-    param([Parameter(Mandatory=$true)][string]$File)
+    param([Parameter(Mandatory = $true)][string]$File)
     . $File
 }
 
+<#
+.SYNOPSIS
+    Interactively edits a function in Notepad.
+.DESCRIPTION
+    Extracts the script block of a function, writes it to a temporary file,
+    and opens Notepad. Upon saving and exiting, the function is re-compiled in the session.
+.PARAMETER Name
+    Name of the function to edit.
+.EXAMPLE
+    funced my-func
+.LINK
+    funcsave
+#>
 function funced {
     [CmdletBinding()]
-    param([Parameter(Mandatory=$true)][string]$Name)
+    param([Parameter(Mandatory = $true)][string]$Name)
     
     $function = Get-Command -Name $Name -CommandType Function -ErrorAction SilentlyContinue
     if (-not $function) {
@@ -835,9 +1036,21 @@ function funced {
     }
 }
 
+<#
+.SYNOPSIS
+    Saves a session function to disk for persistence.
+.DESCRIPTION
+    Writes the function definition to $PROFILE\Functions\<Name>.ps1.
+.PARAMETER Name
+    Name of the function to persist.
+.EXAMPLE
+    funcsave my-func
+.LINK
+    funced
+#>
 function funcsave {
     [CmdletBinding()]
-    param([Parameter(Mandatory=$true)][string]$Name)
+    param([Parameter(Mandatory = $true)][string]$Name)
     
     $function = Get-Command -Name $Name -CommandType Function -ErrorAction SilentlyContinue
     if (-not $function) {
@@ -857,10 +1070,26 @@ function funcsave {
 }
 
 # Utility Commands
+<#
+.SYNOPSIS
+    Generates an integer number sequence.
+.PARAMETER Start
+    Starting integer (or ending value if only one argument is provided).
+.PARAMETER End
+    Ending integer value.
+.PARAMETER Increment
+    Step increment (default is 1).
+.EXAMPLE
+    seq 5
+    Outputs 1, 2, 3, 4, 5.
+.EXAMPLE
+    seq 10 20 2
+    Outputs even numbers from 10 to 20.
+#>
 function seq {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory=$true)]
+        [Parameter(Mandatory = $true)]
         [int]$Start,
         
         [int]$End,
@@ -879,19 +1108,37 @@ function seq {
     }
 }
 
+<#
+.SYNOPSIS
+    Repeatedly outputs a specified string until interrupted.
+.PARAMETER String
+    String to continuously emit (defaults to 'y').
+.EXAMPLE
+    yes | some-installer
+#>
 function yes {
     [CmdletBinding()]
     param([string]$String = "y")
     while ($true) { Write-Output $String }
 }
 
+<#
+.SYNOPSIS
+    Executes a command with items piped from standard input.
+.PARAMETER Command
+    Target executable or cmdlet to run.
+.PARAMETER InputObject
+    Piped inputs.
+.EXAMPLE
+    Get-ChildItem -File | xargs Remove-Item
+#>
 function xargs {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory=$true, Position=0)]
+        [Parameter(Mandatory = $true, Position = 0)]
         [string]$Command,
         
-        [Parameter(ValueFromPipeline=$true)]
+        [Parameter(ValueFromPipeline = $true)]
         [string]$InputObject
     )
     
@@ -902,24 +1149,68 @@ function xargs {
     }
 }
 
+<#
+.SYNOPSIS
+    Quick inline arithmetic expression calculator.
+.PARAMETER Expression
+    Math expression to evaluate.
+.EXAMPLE
+    calc 1024 * 16
+.EXAMPLE
+    calc 250 / 5
+.LINK
+    math
+#>
 function calc {
     [CmdletBinding()]
-    param([Parameter(Mandatory=$true)][string]$Expression)
-    Invoke-Expression $Expression
+    param([Parameter(Mandatory = $true)][string]$Expression)
+    # Safer evaluation using the PowerShell parser for math only
+    [ScriptBlock]::Create($Expression).Invoke()
 }
 
+<#
+.SYNOPSIS
+    Copies piped text to the system clipboard.
+.PARAMETER InputObject
+    Text content to copy.
+.EXAMPLE
+    "Sample text" | clip
+.EXAMPLE
+    Get-Content log.txt | clip
+#>
 function clip {
     [CmdletBinding()]
-    param([Parameter(ValueFromPipeline=$true)][string]$InputObject)
+    param([Parameter(ValueFromPipeline = $true)][string]$InputObject)
     $InputObject | Set-Clipboard
 }
 
+<#
+.SYNOPSIS
+    Evaluates mathematical expressions and calculations.
+.PARAMETER Expression
+    Expression string to evaluate.
+.EXAMPLE
+    math "2 + 2"
+.EXAMPLE
+    math "[math]::Round(3.14159, 2)"
+.LINK
+    calc
+#>
 function Get-Math {
     [CmdletBinding()]
-    param([Parameter(Mandatory=$true)][string]$Expression)
+    param([Parameter(Mandatory = $true)][string]$Expression)
     Invoke-Expression $Expression
 }
 
+<#
+.SYNOPSIS
+    Reloads the PowerShell profile and Fin environment cleanly.
+.DESCRIPTION
+    Re-sources $PROFILE in the active session, picking up any newly added
+    modules, preferences, or functions without restarting the terminal.
+.EXAMPLE
+    reload
+#>
 function Get-Reload {
     [CmdletBinding()]
     param()
@@ -927,7 +1218,8 @@ function Get-Reload {
     try {
         $global:FinReloadInProgress = $true
         if (Test-Path $PROFILE) { . $PROFILE } else { Write-Warning 'No profile found.' }
-    } finally {
+    }
+    finally {
         $global:FinReloadInProgress = $false
     }
 }
@@ -939,6 +1231,16 @@ function reload {
     & Get-Reload
 } 
 
+<#
+.SYNOPSIS
+    Archive utility wrapper for native tar.
+.PARAMETER Arguments
+    Arguments passed through to native tar command.
+.EXAMPLE
+    tar -czvf archive.tar.gz ./folder
+.EXAMPLE
+    tar -xzvf archive.tar.gz
+#>
 function tar {
     [CmdletBinding()]
     param([string[]]$Arguments)
@@ -946,19 +1248,42 @@ function tar {
     $tarCmd = Get-Command -Name tar -CommandType Application -ErrorAction SilentlyContinue
     if ($null -ne $tarCmd) {
         & $tarCmd @Arguments
-    } else {
+    }
+    else {
         Write-Error "tar command not found. This function requires the native tar command."
     }
 }
 
 # Enhanced grep with better parameter handling
+<#
+.SYNOPSIS
+    Searches for pattern matches in files or pipeline text input.
+.PARAMETER Pattern
+    Regular expression pattern to match.
+.PARAMETER File
+    File path to search.
+.PARAMETER IgnoreCase
+    Case-insensitive pattern matching.
+.PARAMETER InvertMatch
+    Selects non-matching lines (equivalent to grep -v).
+.PARAMETER LineNumber
+    Prefixes matching lines with line numbers (equivalent to grep -n).
+.PARAMETER InputObject
+    Piped input text.
+.EXAMPLE
+    grep "Error" log.txt
+.EXAMPLE
+    Get-Process | grep "chrome"
+.EXAMPLE
+    grep "TODO" script.ps1 -LineNumber
+#>
 function grep {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory=$true, Position=0)]
+        [Parameter(Mandatory = $true, Position = 0)]
         [string]$Pattern,
         
-        [Parameter(ValueFromPipeline=$true)]
+        [Parameter(ValueFromPipeline = $true)]
         [string]$InputObject,
         
         [string]$File,
@@ -968,7 +1293,7 @@ function grep {
     )
     
     $params = @{
-        Pattern = $Pattern
+        Pattern    = $Pattern
         AllMatches = $true
     }
     
@@ -982,13 +1307,16 @@ function grep {
                 $content | Select-String @params | ForEach-Object {
                     "$($_.LineNumber):$($_.Line)"
                 }
-            } else {
+            }
+            else {
                 $content | Select-String @params
             }
-        } else {
+        }
+        else {
             Write-Error "File not found: $File"
         }
-    } else {
+    }
+    else {
         if ($LineNumber) {
             $counter = 1
             $Input | ForEach-Object {
@@ -997,7 +1325,8 @@ function grep {
                 }
                 $counter++
             }
-        } else {
+        }
+        else {
             $Input | Select-String @params
         }
     }

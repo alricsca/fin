@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   Cross-platform system inventory for Fin, built from scratch.
 
@@ -104,6 +104,29 @@ function Render-Object {
 
 #region CPU
 
+<#
+.SYNOPSIS
+    Displays CPU architecture, core count, thread topology, and cache specifications.
+.DESCRIPTION
+    Inspects processor hardware using Win32_Processor CIM instances (Windows) or native lscpu (Linux/macOS).
+.PARAMETER Format
+    Displays an auto-sized table with Name, Vendor, Cores, Threads, BaseClock, and L3 cache.
+.PARAMETER Raw
+    Returns structured PSCustomObjects for piping and automation.
+.EXAMPLE
+    lscpu
+    Displays CPU specifications.
+.EXAMPLE
+    lscpu -Format
+    Displays formatted summary table.
+.EXAMPLE
+    Get-CpuInfo -Raw
+    Returns CPU data objects.
+.LINK
+    sysinfo
+.LINK
+    lsmem
+#>
 function global:Get-CpuInfo {
     [CmdletBinding()]
     param(
@@ -150,6 +173,31 @@ function global:Get-CpuInfo {
 
 #region Memory
 
+<#
+.SYNOPSIS
+    Displays physical memory slot allocations, capacities, vendors, and clock speeds.
+.DESCRIPTION
+    Inspects RAM hardware via Win32_PhysicalMemory CIM instances (Windows) or free/lsmem (Linux/macOS).
+.PARAMETER Summary
+    Returns total RAM capacity in GB and total installed module count.
+.PARAMETER Format
+    Displays an auto-sized table of memory slots, capacity, speed, vendor, and part number.
+.PARAMETER Raw
+    Returns structured PSCustomObjects for piping and automation.
+.EXAMPLE
+    lsmem
+    Displays all installed memory modules.
+.EXAMPLE
+    lsmem -Summary
+    Shows total installed RAM and module count.
+.EXAMPLE
+    lsmem -Format
+    Displays an aligned table of memory slots.
+.LINK
+    sysinfo
+.LINK
+    lscpu
+#>
 function global:Get-MemoryInfo {
     [CmdletBinding()]
     param(
@@ -213,6 +261,35 @@ function global:Get-MemoryInfo {
 
 #region USB
 
+<#
+.SYNOPSIS
+    Enumerates connected USB host controllers, hubs, and peripherals.
+.DESCRIPTION
+    Inspects USB controllers and attached devices with Vendor ID (VID) and Product ID (PID).
+.PARAMETER Tree
+    Displays a hierarchical view of USB controllers and downstream devices.
+.PARAMETER Format
+    Displays a formatted table of connected USB devices.
+.PARAMETER Raw
+    Returns structured PSCustomObjects for automation.
+.PARAMETER VendorId
+    Filters results by specific USB Vendor ID.
+.PARAMETER ProductId
+    Filters results by specific USB Product ID.
+.EXAMPLE
+    lsusb
+    Lists all connected USB devices.
+.EXAMPLE
+    lsusb -Tree
+    Shows hierarchical USB topology tree.
+.EXAMPLE
+    lsusb -Format
+    Outputs table of device names, VIDs, and PIDs.
+.LINK
+    sysinfo
+.LINK
+    lspci
+#>
 function global:Get-UsbInfo {
     [CmdletBinding()]
     param(
@@ -306,6 +383,35 @@ function Get-PciCategory {
     }
 }
 
+<#
+.SYNOPSIS
+    Enumerates PCI and PCIe devices, controllers, and adapters.
+.DESCRIPTION
+    Lists PCI bus devices categorized by subsystem type (Display, Network, Storage, Audio, System).
+.PARAMETER Verbose
+    Includes operational status and hardware identifier details.
+.PARAMETER Format
+    Displays an auto-sized table of PCI devices.
+.PARAMETER Raw
+    Returns structured PSCustomObjects for scripting and automation.
+.PARAMETER Class
+    Filters devices by subsystem category (e.g. 'Display', 'Network', 'Storage').
+.PARAMETER Vendor
+    Filters devices by hardware vendor name.
+.EXAMPLE
+    lspci
+    Lists PCI devices grouped by category.
+.EXAMPLE
+    lspci -Verbose
+    Shows device status and hardware details.
+.EXAMPLE
+    lspci -Format
+    Displays an aligned table of PCI devices.
+.LINK
+    sysinfo
+.LINK
+    lsusb
+#>
 function global:Get-PciInfo {
     [CmdletBinding()]
     param(
@@ -380,6 +486,33 @@ function global:Get-PciInfo {
 
 #region sysinfo orchestrator
 
+<#
+.SYNOPSIS
+    Displays comprehensive hardware and system inventory.
+.DESCRIPTION
+    Inspects CPU, memory, USB, and PCI subsystems and prints an elegant, formatted summary.
+.PARAMETER Summary
+    Prints a compact summary table of system resources.
+.PARAMETER Raw
+    Returns structured PSCustomObjects containing all subsystem data for scripting.
+.EXAMPLE
+    sysinfo
+    Displays the full system overview.
+.EXAMPLE
+    sysinfo -Summary
+    Displays a compact summary.
+.EXAMPLE
+    sysinfo -Raw
+    Outputs structured objects for filtering and scripting.
+.LINK
+    lscpu
+.LINK
+    lsmem
+.LINK
+    lsusb
+.LINK
+    lspci
+#>
 function sysinfo {
     [CmdletBinding()]
     param(

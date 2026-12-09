@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
   Fin: A loader for the Fin PowerShell enhancement suite.
 
@@ -10,6 +10,12 @@
   - Unix-style commands and system info helpers
   - Cross-platform fallbacks; Windows-first defaults
 #>
+
+# Re-entrancy guard to prevent duplicate initialization in multi-profile setups
+if ($global:FinLoaded) {
+    return
+}
+$global:FinLoaded = $true
 
 # Script root detection
 if ($MyInvocation.MyCommand.CommandType -eq 'ExternalScript') {
@@ -44,6 +50,9 @@ $FinModuleDir = Join-Path -Path $FinScriptRoot -ChildPath 'modules'
 # Load Preferences
 # =============================================================================
 $FinPreferencesPath = Join-Path -Path $FinScriptRoot -ChildPath 'preferences.ps1'
+if (-not (Test-Path $FinPreferencesPath)) {
+    $FinPreferencesPath = Join-Path -Path $FinModuleDir -ChildPath 'preferences.ps1'
+}
 if (Test-Path $FinPreferencesPath) {
     . $FinPreferencesPath
 } else {
@@ -57,13 +66,102 @@ if (Test-Path $FinPreferencesPath) {
 # fin dispatcher
 # =============================================================================
 function fin {
-    [CmdletBinding()]
-    param([string[]]$RemainingArgs)
+    <#
+    .SYNOPSIS
+        Fin master command dispatcher, navigation tool, and history manager.
 
-    $normalized = ConvertTo-NormalizedArgs -InputArgs $RemainingArgs
+    .DESCRIPTION
+        Fin brings Fish-like shell ergonomics and unified command history to PowerShell.
+        It provides instantaneous directory stack navigation, cross-session persistent command
+        history retrieval, and environment status.
+
+    .PARAMETER d
+        Directory history mode.
+        - Without an index: Displays visited directory stack with '->' marking current location.
+        - With a positive index (e.g. 'fin -d 2'): Jumps directly to directory index 2.
+        - With a negative relative index (e.g. 'fin -d -1'): Moves backward 1 directory in stack.
+
+    .PARAMETER f
+        Full history mode.
+        Displays the complete, persistent global command history across all past and current sessions.
+
+    .PARAMETER i
+        Info mode (Aliases: --info, -i, --welcome, --greeting, --about).
+        Reproduces the initial startup greeting screen (fastfetch logo/system summary and Fin command overview).
+
+    .PARAMETER RemainingArgs
+        Additional arguments passed to history search, directory jumps, or relative command retrieval.
+        Passing a negative number (e.g. 'fin -5') retrieves the 5th-to-last executed command.
+
+    .EXAMPLE
+        fin
+        Displays recent session command history.
+
+    .EXAMPLE
+        fin -d
+        Lists visited directories in the current navigation history stack.
+
+    .EXAMPLE
+        fin -d 2
+        Jumps to directory index 2 from the history stack.
+
+    .EXAMPLE
+        fin -d -1
+        Jumps back one directory relative to current position.
+
+    .EXAMPLE
+        fin -f
+        Displays full persistent global command history across all sessions.
+
+    .EXAMPLE
+        fin --full
+        Equivalent to 'fin -f'.
+
+    .EXAMPLE
+        fin -5
+        Retrieves the 5th-to-last command executed across sessions.
+
+    .EXAMPLE
+        fin --info
+        Reproduces the initial startup greeting screen and system information.
+
+    .EXAMPLE
+        fin -i
+        Short form to reproduce the startup welcome and system info screen.
+
+    .LINK
+        history
+    .LINK
+        n
+    .LINK
+        p
+    #>
+    [CmdletBinding()]
+    param(
+        [switch]$d,
+        [switch]$f,
+        [Alias('info','welcome','greeting','about')]
+        [switch]$i,
+        [Parameter(ValueFromRemainingArguments = $true)]
+        [string[]]$RemainingArgs
+    )
+
+    $allArgs = @()
+    if ($d) { $allArgs += '-d' }
+    if ($f) { $allArgs += '-f' }
+    if ($i) { $allArgs += '-i' }
+    if ($RemainingArgs) { $allArgs += $RemainingArgs }
+
+    $normalized = ConvertTo-NormalizedArgs -InputArgs $allArgs
     $history = Get-FinHistory
 
-    if ($normalized.Flags -contains '-d') {
+    # INFO / GREETING MODE (--info, -i, --welcome, --greeting, --about)
+    if ($i -or ($normalized.Flags -contains '-i') -or ($normalized.Flags -contains '--info') -or ($normalized.Flags -contains '--welcome') -or ($normalized.Flags -contains '--greeting') -or ($normalized.Flags -contains '--about')) {
+        Show-Greeting
+        return
+    }
+
+    if ($d -or ($normalized.Flags -contains '-d')) {
         # DIRECTORY MODE
         $finArgs = $normalized.PassThrough + $normalized.Numbers
 
@@ -106,7 +204,7 @@ function fin {
         }
     } else {
         # COMMAND HISTORY MODE
-        Invoke-HistoryUnified @RemainingArgs
+        Invoke-HistoryUnified @allArgs
     }
 }
 

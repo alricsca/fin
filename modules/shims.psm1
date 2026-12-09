@@ -13,11 +13,73 @@ function New-InteropShim {
         [switch]$PreferPS
     )
 
+    # If $Name and $PsFunctionName are identical:
+    # A shim is only meaningful if forwarding between different implementations.
+    # If $Name and $PsFunctionName are the same, wrapping it creates an infinite self-recursion loop.
+    if ($Name -eq $PsFunctionName) {
+        Write-Verbose "Skipping shim for '$Name': Name and PsFunctionName are identical ($PsFunctionName)."
+        return $true
+    }
+
     $shim = {
         param(
             [Parameter(ValueFromRemainingArguments=$true)]
             [string[]]$RemainingArgs
         )
+
+        $invokePs = {
+            param($rawArgs)
+            # Parse args to support named parameters and positional arguments
+            $splat = @{}
+            $positional = @()
+            if ($rawArgs) {
+                for ($i = 0; $i -lt $rawArgs.Count; $i++) {
+                    $tok = $rawArgs[$i]
+                    if ($tok -is [string] -and $tok -match '^--?') {
+                        $pName = $tok -replace '^--?',''
+                        if ($i + 1 -lt $rawArgs.Count -and -not ($rawArgs[$i+1] -match '^--?')) {
+                            $j = $i + 1
+                            $vals = @()
+                            while ($j -lt $rawArgs.Count -and -not ($rawArgs[$j] -match '^--?')) { $vals += $rawArgs[$j]; $j++ }
+                            $splat[$pName] = ($vals -join ' ')
+                            $i = $j - 1
+                            continue
+                        } else { $splat[$pName] = $true; continue }
+                    } else { $positional += $tok }
+                }
+            }
+
+            # Map numeric positional args into common named parameters (e.g., 'ping host 1' -> Count)
+            if ($positional.Count -gt 1 -and ($positional[1] -as [int] -ne $null)) {
+                $fn = Get-Command -Name $PsFunctionName -CommandType Function,Cmdlet -ErrorAction SilentlyContinue
+                if ($fn) {
+                    if ($fn.Parameters.ContainsKey('Count')) {
+                        $splat['Count'] = [int]$positional[1]
+                        $positional = ,$positional[0] + ($positional[2..($positional.Count-1)] -as [string[]])
+                    } else {
+                        $p = $fn.Parameters.Values | Where-Object { $_.Position -eq 1 -and $_.ParameterType.Name -match 'Int' } | Select-Object -First 1
+                        if ($p) {
+                            $splat[$p.Name] = [int]$positional[1]
+                            $positional = ,$positional[0] + ($positional[2..($positional.Count-1)] -as [string[]])
+                        }
+                    }
+                }
+            }
+
+            if ($splat.Keys.Count -gt 0) {
+                if ($positional.Count -gt 0) { & $PsFunctionName @splat @positional } else { & $PsFunctionName @splat }
+            } else {
+                if ($positional.Count -gt 0) { & $PsFunctionName @positional } else { & $PsFunctionName }
+            }
+        }
+
+        # Explicit help flag handling
+        if ($RemainingArgs -and ($RemainingArgs -contains '-?' -or $RemainingArgs -contains '-h' -or $RemainingArgs -contains '--help')) {
+            if ($psExists) {
+                Get-Help -Name $PsFunctionName -Full
+                return
+            }
+        }
 
         # Normalize flags for PS decision-making
         $normalizedArgs = $null
@@ -49,79 +111,13 @@ function New-InteropShim {
 
         # Prefer PS
         if (($PreferPS -or $envPreferPS) -and $psExists) {
-            # Parse args to support named parameters and positional arguments
-            $splat = @{}
-            $positional = @()
-            if ($RemainingArgs) {
-                for ($i = 0; $i -lt $RemainingArgs.Count; $i++) {
-                    $tok = $RemainingArgs[$i]
-                    if ($tok -is [string] -and $tok -match '^--?') {
-                        $name = $tok -replace '^--?',''
-                        if ($i + 1 -lt $RemainingArgs.Count -and -not ($RemainingArgs[$i+1] -match '^--?')) {
-                            $j = $i + 1
-                            $vals = @()
-                            while ($j -lt $RemainingArgs.Count -and -not ($RemainingArgs[$j] -match '^--?')) { $vals += $RemainingArgs[$j]; $j++ }
-                            $splat[$name] = ($vals -join ' ')
-                            $i = $j - 1
-                            continue
-                        } else { $splat[$name] = $true; continue }
-                    } else { $positional += $tok }
-                }
-            }
-
-            # Map numeric positional args into common named parameters (e.g., 'ping host 1' -> Count)
-            if ($positional.Count -gt 1 -and ($positional[1] -as [int] -ne $null)) {
-                $fn = Get-Command -Name $PsFunctionName -CommandType Function -ErrorAction SilentlyContinue
-                if ($fn) {
-                    if ($fn.Parameters.ContainsKey('Count')) { $splat['Count'] = [int]$positional[1]; $positional = ,$positional[0] + ($positional[2..($positional.Count-1)] -as [string[]]) }
-                    else {
-                        $p = $fn.Parameters.Values | Where-Object { $_.Position -eq 1 -and $_.ParameterType.Name -match 'Int' } | Select-Object -First 1
-                        if ($p) { $splat[$p.Name] = [int]$positional[1]; $positional = ,$positional[0] + ($positional[2..($positional.Count-1)] -as [string[]]) }
-                    }
-                }
-            }
-
-            if ($splat.Keys.Count -gt 0) { if ($positional.Count -gt 0) { & $PsFunctionName @splat @positional } else { & $PsFunctionName @splat } }
-            else { if ($positional.Count -gt 0) { & $PsFunctionName @positional } else { & $PsFunctionName } }
+            & $invokePs $RemainingArgs
             return
         }
 
         # Use PS if flags indicate PS handling
         if ($canPsHandle -and $psExists) {
-            # Parse args to support named parameters and positional arguments
-            $splat = @{}
-            $positional = @()
-            if ($RemainingArgs) {
-                for ($i = 0; $i -lt $RemainingArgs.Count; $i++) {
-                    $tok = $RemainingArgs[$i]
-                    if ($tok -is [string] -and $tok -match '^--?') {
-                        $name = $tok -replace '^--?',''
-                        if ($i + 1 -lt $RemainingArgs.Count -and -not ($RemainingArgs[$i+1] -match '^--?')) {
-                            $j = $i + 1
-                            $vals = @()
-                            while ($j -lt $RemainingArgs.Count -and -not ($RemainingArgs[$j] -match '^--?')) { $vals += $RemainingArgs[$j]; $j++ }
-                            $splat[$name] = ($vals -join ' ')
-                            $i = $j - 1
-                            continue
-                        } else { $splat[$name] = $true; continue }
-                    } else { $positional += $tok }
-                }
-            }
-
-            # Map numeric positional args into common named parameters (e.g., 'ping host 1' -> Count)
-            if ($positional.Count -gt 1 -and ($positional[1] -as [int] -ne $null)) {
-                $fn = Get-Command -Name $PsFunctionName -CommandType Function -ErrorAction SilentlyContinue
-                if ($fn) {
-                    if ($fn.Parameters.ContainsKey('Count')) { $splat['Count'] = [int]$positional[1]; $positional = ,$positional[0] + ($positional[2..($positional.Count-1)] -as [string[]]) }
-                    else {
-                        $p = $fn.Parameters.Values | Where-Object { $_.Position -eq 1 -and $_.ParameterType.Name -match 'Int' } | Select-Object -First 1
-                        if ($p) { $splat[$p.Name] = [int]$positional[1]; $positional = ,$positional[0] + ($positional[2..($positional.Count-1)] -as [string[]]) }
-                    }
-                }
-            }
-
-            if ($splat.Keys.Count -gt 0) { if ($positional.Count -gt 0) { & $PsFunctionName @splat @positional } else { & $PsFunctionName @splat } }
-            else { if ($positional.Count -gt 0) { & $PsFunctionName @positional } else { & $PsFunctionName } }
+            & $invokePs $RemainingArgs
             return
         }
 
@@ -133,40 +129,7 @@ function New-InteropShim {
             } catch {
                 if ($psExists) {
                     Write-Warning "Native command failed, using PowerShell implementation: $($_.Exception.Message)"
-                    # Parse args to support named parameters and positional arguments
-                    $splat = @{}
-                    $positional = @()
-                    if ($RemainingArgs) {
-                        for ($i = 0; $i -lt $RemainingArgs.Count; $i++) {
-                            $tok = $RemainingArgs[$i]
-                            if ($tok -is [string] -and $tok -match '^--?') {
-                                $name = $tok -replace '^--?',''
-                                if ($i + 1 -lt $RemainingArgs.Count -and -not ($RemainingArgs[$i+1] -match '^--?')) {
-                                    $j = $i + 1
-                                    $vals = @()
-                                    while ($j -lt $RemainingArgs.Count -and -not ($RemainingArgs[$j] -match '^--?')) { $vals += $RemainingArgs[$j]; $j++ }
-                                    $splat[$name] = ($vals -join ' ')
-                                    $i = $j - 1
-                                    continue
-                                } else { $splat[$name] = $true; continue }
-                            } else { $positional += $tok }
-                        }
-                    }
-
-                    # Map numeric positional args into common named parameters (e.g., 'ping host 1' -> Count)
-                    if ($positional.Count -gt 1 -and ($positional[1] -as [int] -ne $null)) {
-                        $fn = Get-Command -Name $PsFunctionName -CommandType Function -ErrorAction SilentlyContinue
-                        if ($fn) {
-                            if ($fn.Parameters.ContainsKey('Count')) { $splat['Count'] = [int]$positional[1]; $positional = ,$positional[0] + ($positional[2..($positional.Count-1)] -as [string[]]) }
-                            else {
-                                $p = $fn.Parameters.Values | Where-Object { $_.Position -eq 1 -and $_.ParameterType.Name -match 'Int' } | Select-Object -First 1
-                                if ($p) { $splat[$p.Name] = [int]$positional[1]; $positional = ,$positional[0] + ($positional[2..($positional.Count-1)] -as [string[]]) }
-                            }
-                        }
-                    }
-
-                    if ($splat.Keys.Count -gt 0) { if ($positional.Count -gt 0) { & $PsFunctionName @splat @positional } else { & $PsFunctionName @splat } }
-                    else { if ($positional.Count -gt 0) { & $PsFunctionName @positional } else { & $PsFunctionName } }
+                    & $invokePs $RemainingArgs
                     return
                 }
                 throw
@@ -175,40 +138,7 @@ function New-InteropShim {
 
         # Fallback to PS
         if ($psExists) {
-            # Parse args to support named parameters and positional arguments
-            $splat = @{}
-            $positional = @()
-            if ($RemainingArgs) {
-                for ($i = 0; $i -lt $RemainingArgs.Count; $i++) {
-                    $tok = $RemainingArgs[$i]
-                    if ($tok -is [string] -and $tok -match '^--?') {
-                        $name = $tok -replace '^--?',''
-                        if ($i + 1 -lt $RemainingArgs.Count -and -not ($RemainingArgs[$i+1] -match '^--?')) {
-                            $j = $i + 1
-                            $vals = @()
-                            while ($j -lt $RemainingArgs.Count -and -not ($RemainingArgs[$j] -match '^--?')) { $vals += $RemainingArgs[$j]; $j++ }
-                            $splat[$name] = ($vals -join ' ')
-                            $i = $j - 1
-                            continue
-                        } else { $splat[$name] = $true; continue }
-                    } else { $positional += $tok }
-                }
-            }
-
-            # Map numeric positional args into common named parameters (e.g., 'ping host 1' -> Count)
-            if ($positional.Count -gt 1 -and ($positional[1] -as [int] -ne $null)) {
-                $fn = Get-Command -Name $PsFunctionName -CommandType Function -ErrorAction SilentlyContinue
-                if ($fn) {
-                    if ($fn.Parameters.ContainsKey('Count')) { $splat['Count'] = [int]$positional[1]; $positional = ,$positional[0] + ($positional[2..($positional.Count-1)] -as [string[]]) }
-                    else {
-                        $p = $fn.Parameters.Values | Where-Object { $_.Position -eq 1 -and $_.ParameterType.Name -match 'Int' } | Select-Object -First 1
-                        if ($p) { $splat[$p.Name] = [int]$positional[1]; $positional = ,$positional[0] + ($positional[2..($positional.Count-1)] -as [string[]]) }
-                    }
-                }
-            }
-
-            if ($splat.Keys.Count -gt 0) { if ($positional.Count -gt 0) { & $PsFunctionName @splat @positional } else { & $PsFunctionName @splat } }
-            else { if ($positional.Count -gt 0) { & $PsFunctionName @positional } else { & $PsFunctionName } }
+            & $invokePs $RemainingArgs
             return
         }
 
@@ -216,12 +146,29 @@ function New-InteropShim {
     }
 
     try {
+        if (Test-Path "Alias:\${Name}") {
+            Remove-Item "Alias:\${Name}" -Force -ErrorAction SilentlyContinue
+        }
         if (Test-Path "Function:\${Name}") {
             $existing = Get-Item "Function:\${Name}"
-            if ($existing.ScriptBlock.ToString() -like "*& $PsFunctionName*") { return $true }
+            if ($existing.ScriptBlock.ToString() -like "*& *PsFunctionName*") { return $true }
             Remove-Item "Function:\${Name}" -Force -ErrorAction SilentlyContinue
         }
-        Set-Item -Path "Function:\Global:${Name}" -Value $shim.GetNewClosure() -Force
+        $shimClosure = $shim.GetNewClosure()
+        $wrapperCode = @"
+<#
+.FORWARDHELPTARGETNAME $PsFunctionName
+.FORWARDHELPCATEGORY Function
+#>
+[CmdletBinding()]
+param(
+    [Parameter(ValueFromRemainingArguments=`$true)]
+    [string[]]`$RemainingArgs
+)
+& `$shimClosure @RemainingArgs
+"@
+        $shimWithHelp = [ScriptBlock]::Create($wrapperCode).GetNewClosure()
+        Set-Item -Path "Function:\Global:${Name}" -Value $shimWithHelp -Force
         Write-Verbose "Created shim for '${Name}' -> '${PsFunctionName}'"
         return $true
     } catch {
@@ -230,6 +177,21 @@ function New-InteropShim {
     }
 }
 
+<#
+.SYNOPSIS
+    Unified manual and documentation viewer for commands and topics.
+.DESCRIPTION
+    Provides Unix-style 'man' documentation. Queries PowerShell Get-Help,
+    function comment-based documentation, or application '--help' output.
+.PARAMETER RemainingArgs
+    The command, topic, or keyword to look up (e.g. 'man fin', 'man lscpu').
+.EXAMPLE
+    man fin
+.EXAMPLE
+    man lscpu
+.EXAMPLE
+    man Get-Process
+#>
 function Invoke-ManShim {
     [CmdletBinding()]
     param(
@@ -293,6 +255,19 @@ function Invoke-ManShim {
     }
 }
 
+<#
+.SYNOPSIS
+    Enhanced directory listing with color-coded file type formatting.
+.DESCRIPTION
+    Displays files and directories with custom color distinctions for containers,
+    hidden items, extensions, and default files.
+.PARAMETER Path
+    Target folder path (defaults to current location).
+.EXAMPLE
+    ls
+.EXAMPLE
+    ls C:\Windows
+#>
 function Get-LSEnhanced {
     [CmdletBinding()]
     param (
@@ -329,7 +304,7 @@ function Register-AllShims {
 
     # Enhanced command shims
     New-InteropShim -Name 'dig' -PsFunctionName 'Get-Dig' | Out-Null
-    New-InteropShim -Name 'netstat' -PsFunctionName 'Get-NetstatEnhanced' | Out-Null
+    New-InteropShim -Name 'netstat' -PsFunctionName 'Get-NetstatEnhanced' -PreferPS | Out-Null
     New-InteropShim -Name 'ip' -PsFunctionName 'Get-IpEnhanced' -PreferPS | Out-Null
     New-InteropShim -Name 'top' -PsFunctionName 'Get-TopEnhanced' -PreferPS | Out-Null
     New-InteropShim -Name 'ping' -PsFunctionName 'Test-PingEnhanced' -PreferPS | Out-Null
@@ -354,31 +329,11 @@ function Register-AllShims {
     New-InteropShim -Name 'sed' -PsFunctionName 'Select-Sed' | Out-Null
     New-InteropShim -Name 'tr' -PsFunctionName 'Convert-Tr' | Out-Null
 
-    # Missing commands shims
-    New-InteropShim -Name 'pkill' -PsFunctionName 'pkill' | Out-Null
-    New-InteropShim -Name 'md5sum' -PsFunctionName 'md5sum' | Out-Null
-    New-InteropShim -Name 'sha1sum' -PsFunctionName 'sha1sum' | Out-Null
-    New-InteropShim -Name 'sha256sum' -PsFunctionName 'sha256sum' | Out-Null
-    New-InteropShim -Name 'base64' -PsFunctionName 'base64' | Out-Null
-    New-InteropShim -Name 'alias' -PsFunctionName 'alias' | Out-Null
-    New-InteropShim -Name 'unalias' -PsFunctionName 'unalias' | Out-Null
-    New-InteropShim -Name 'export' -PsFunctionName 'export' | Out-Null
-    New-InteropShim -Name 'unset' -PsFunctionName 'unset' | Out-Null
-    New-InteropShim -Name 'source' -PsFunctionName 'source' | Out-Null
-    New-InteropShim -Name 'funced' -PsFunctionName 'funced' | Out-Null
-    New-InteropShim -Name 'funcsave' -PsFunctionName 'funcsave' | Out-Null
-    New-InteropShim -Name 'seq' -PsFunctionName 'seq' | Out-Null
-    New-InteropShim -Name 'yes' -PsFunctionName 'yes' | Out-Null
-    New-InteropShim -Name 'xargs' -PsFunctionName 'xargs' | Out-Null
-    New-InteropShim -Name 'calc' -PsFunctionName 'calc' | Out-Null
-    New-InteropShim -Name 'clip' -PsFunctionName 'clip' | Out-Null
     New-InteropShim -Name 'math' -PsFunctionName 'Get-Math' -PreferPS | Out-Null
     New-InteropShim -Name 'reload' -PsFunctionName 'Get-Reload' -PreferPS | Out-Null
-    New-InteropShim -Name 'tar' -PsFunctionName 'tar' | Out-Null
 
-    # History and fin shims
-    New-InteropShim -Name 'history' -PsFunctionName 'Invoke-HistoryUnified' -PsSupportedFlags @('-f','--full') | Out-Null
-    New-InteropShim -Name 'fin' -PsFunctionName 'fin' -PsSupportedFlags @('-d') | Out-Null
+    # History override (fin is handled directly by fin.ps1 dispatcher)
+    Set-Alias -Name history -Value Invoke-HistoryUnified -Scope Global -Option AllScope -Force
 
     Write-Verbose "Shim registration complete"
 }
