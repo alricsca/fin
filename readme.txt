@@ -145,3 +145,9 @@ For complete command references and options, run:
 man fin
 ```
 Or view `fin_docs.md` directly in the project directory.
+
+## License
+
+This project is dual-licensed under the GNU GPL v3 (or later) (`LICENSE.txt`)
+and the BSD 2-Clause License (`BSD-2-Clause.txt`). You may choose which license
+you prefer to use.

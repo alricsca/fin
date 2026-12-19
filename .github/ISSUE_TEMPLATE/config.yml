@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 💬 Q&A & Setup Help (GitHub Discussions)
+    url: https://github.com/alricsca/fin/discussions/categories/q-a
+    about: Ask questions about installation, PowerShell profiles, Windows Security, or usage.
+  - name: 💡 Feature Requests & New Shims (GitHub Discussions)
+    url: https://github.com/alricsca/fin/discussions/categories/ideas
+    about: Suggest new Fish-like ergonomics, Unix shims, or PowerShell 5.1/7+ enhancements.
+  - name: 🙌 Show & Tell (GitHub Discussions)
+    url: https://github.com/alricsca/fin/discussions/categories/show-and-tell
+    about: Share your terminal setup, fonts, custom preferences.ps1, or workflows.

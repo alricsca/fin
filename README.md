@@ -6,6 +6,7 @@
 
 [![PowerShell](https://img.shields.io/badge/PowerShell-5.1%20%7C%207%2B-5391FE?logo=powershell&logoColor=white)](https://github.com/alricsca/fin)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D6?logo=windows&logoColor=white)](https://github.com/alricsca/fin)
+[![License](https://img.shields.io/badge/License-GPLv3%20%7C%20BSD--2--Clause-blue)](LICENSE.txt)
 [![Issues](https://img.shields.io/github/issues/alricsca/fin)](https://github.com/alricsca/fin/issues)
 
 </div>
@@ -111,3 +112,13 @@ Run `uninstall.bat` or `.\uninstall.ps1` (supports `-Force` and `-RemoveCert`). 
 - 📖 [Full Command Reference (`fin_docs.md`)](fin_docs.md)
 - 💬 [GitHub Discussions](https://github.com/alricsca/fin/discussions) — Questions, ideas, and setups
 - 🐛 [Issue Tracker](https://github.com/alricsca/fin/issues) — Bug reports
+
+---
+
+## License
+
+This project is dual-licensed:
+- [GNU GPL v3 (or later)](LICENSE.txt)
+- [BSD 2-Clause License](BSD-2-Clause.txt)
+
+You may choose which license you prefer to use.
