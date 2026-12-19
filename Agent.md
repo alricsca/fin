@@ -78,8 +78,11 @@ When generating code, adhere to these PowerShell equivalents:
   2. Restore all profile files to their pre-installation state.
   3. Abort execution and output clear, actionable instructions explaining the root cause and remediation steps.
 
-### 4.4 Code Signing & Authenticode Preservation
+### 4.4 Code Signing, Authenticode & Windows Security Preflight
 
 - Scripts are signed using a dedicated self-signed certificate: `CN=Fin PowerShell Scripts`.
 - The certificate is trusted in `Cert:\CurrentUser\TrustedPeople` (requiring no administrative elevation).
 - When modifying profile files, existing trailing Authenticode signature blocks (`# SIG # Begin signature block...`) must be stripped cleanly using CRLF-aware expressions before injecting content, and re-signed after injection to avoid hash mismatch errors under `AllSigned` execution policies.
+- **Read-Only Security Preflight & Consent Policy:** `install.ps1` MUST run read-only preflight checks (`Test-FinSecurityPreconditions`) before making changes to detect Constrained Language Mode, Windows 11 Smart App Control (`VerifiedAndReputablePolicyState`), Mark of the Web (`Zone.Identifier`), Group Policy execution policy locks, and Controlled Folder Access.
+  - All interactive remediation or override prompts MUST use `[y/N]` with **No as the default** (and default to `No` in non-interactive hosts).
+  - The installer MUST **never** modify Smart App Control registry keys or disable Microsoft Defender / antivirus protection programmatically; it may only launch official Windows Security UI pages (`windowsdefender://appbrowser/`, `windowsdefender://ransomwareprotection/`) or run `Unblock-File` on downloaded Fin files after explicit user confirmation, and MUST abort cleanly (with rollback if any state was modified) when declined or blocked.

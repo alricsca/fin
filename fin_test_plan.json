@@ -1,9 +1,9 @@
 {
   "metadata": {
     "project": "Fin PowerShell Environment",
-    "version": "1.1",
+    "version": "1.2",
     "generated_by": "AI QA Test Plan Generator",
-    "date": "2026-01-07"
+    "date": "2026-12-18"
   },
   "global": {
     "install_dir_variable": "%FIN_INSTALL_DIR%",
@@ -77,8 +77,8 @@
       "lifecycle_phase": "installation",
       "description": "Installer must add a single, clearly delimited import block to profiles and must not rely on a dev path. The install must copy fin.ps1 into a stable install directory and update profile to point to that directory.",
       "commands": [
-        "Select-String -Path $PROFILE -Pattern '### Fin import start' -Context 2",
-        "Select-String -Path $PROFILE -Pattern '### Fin import end' -Context 2"
+        "Select-String -Path $PROFILE -Pattern '# --- BEGIN FIN INTEGRATION ---' -Context 2",
+        "Select-String -Path $PROFILE -Pattern '# --- END FIN INTEGRATION ---' -Context 2"
       ],
       "expected_result": "Profile contains a single delimited import block referencing %FIN_INSTALL_DIR%\\fin.ps1; repeated installs do not duplicate entries.",
       "severity": "high"
@@ -124,8 +124,8 @@
       "lifecycle_phase": "removal",
       "description": "Uninstall must remove installed files and clean injected profile lines without affecting unrelated content.",
       "commands": [
-        "Run uninstall.ps1 with dry-run option if available",
-        "Select-String -Path $PROFILE -Pattern '### Fin import start' -Context 2"
+        "Run uninstall.ps1",
+        "Select-String -Path $PROFILE -Pattern '# --- BEGIN FIN INTEGRATION ---' -Context 2"
       ],
       "expected_result": "Fin files removed; profile import block removed; no leftover scheduled tasks or services.",
       "severity": "critical"
@@ -142,6 +142,28 @@
       ],
       "expected_result": "Secure ACLs; no insecure code patterns.",
       "severity": "critical"
+    },
+    {
+      "id": "SEC-02",
+      "title": "Windows Security preflight checks",
+      "lifecycle_phase": "installation",
+      "description": "Confirm installer runs read-only checks for Smart App Control, Constrained Language Mode, Mark of the Web, Group Policy locks, and Controlled Folder Access with [y/N] default-No prompts and clean abort/rollback.",
+      "commands": [
+        ".\\install.ps1"
+      ],
+      "expected_result": "Detects blocking Windows security states, warns with remediation guidance, defaults to No, never edits SAC registry keys, and aborts cleanly.",
+      "severity": "critical"
+    },
+    {
+      "id": "FUNC-02",
+      "title": "Command precedence and anti-shadowing verification",
+      "lifecycle_phase": "runtime",
+      "description": "Confirm Fin shims and aliases are not silently shadowed by built-in PowerShell AllScope aliases (ls, ps, man, curl, wget, history, clear, cd) and do not suffer CmdletBinding common-parameter collisions (tr -d, wc -w, tar -v).",
+      "commands": [
+        "Invoke-Pester -Path .\\fin.Tests.ps1"
+      ],
+      "expected_result": "All Fin commands resolve to intended implementations with zero shadowing or common-parameter traps.",
+      "severity": "high"
     }
   ],
   "reporting": {

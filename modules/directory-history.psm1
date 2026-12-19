@@ -30,9 +30,13 @@ class FinHistoryManager {
     }
 
     [void] Save() {
-        $data = @{ History = $this.History; Index = $this.Index }
-        $json = $data | ConvertTo-Json -Depth 3
-        $json | Set-Content -Path $this.SavePath -Encoding UTF8
+        try {
+            $data = @{ History = @($this.History); Index = $this.Index }
+            $json = $data | ConvertTo-Json -Depth 3
+            $json | Set-Content -Path $this.SavePath -Encoding UTF8 -ErrorAction Stop
+        } catch {
+            Write-Verbose "Could not save Fin directory history to '$($this.SavePath)': $($_.Exception.Message)"
+        }
     }
 
     [void] Load() {
@@ -40,9 +44,20 @@ class FinHistoryManager {
             try {
                 $data = Get-Content $this.SavePath -Raw | ConvertFrom-Json
                 $this.History = [System.Collections.Generic.List[string]]::new()
-                if ($data.History) { $this.History.AddRange($data.History) }
-                if ($null -ne $data.Index) {
-                    $this.Index = $data.Index
+                if ($null -ne $data.History) {
+                    foreach ($entry in @($data.History)) {
+                        if (-not [string]::IsNullOrWhiteSpace($entry)) {
+                            $this.History.Add([string]$entry)
+                        }
+                    }
+                }
+                if ($null -ne $data.Index -and $this.History.Count -gt 0) {
+                    $idx = [int]$data.Index
+                    if ($idx -lt 0) { $idx = 0 }
+                    if ($idx -ge $this.History.Count) { $idx = $this.History.Count - 1 }
+                    $this.Index = $idx
+                } elseif ($this.History.Count -gt 0) {
+                    $this.Index = $this.History.Count - 1
                 } else {
                     $this.Index = -1
                 }
@@ -57,11 +72,90 @@ class FinHistoryManager {
 
 function Get-FinHistory {
     if (-not $global:FinHistory) {
-        # The $FinProfileDir variable is set by the main fin.ps1 loader
-        $historyPath = Join-Path $FinProfileDir 'fin_history.json'
+        $baseDir = if ($env:USERPROFILE) { $env:USERPROFILE } elseif ($HOME) { $HOME } else { (Get-Location).ProviderPath }
+        $historyPath = Join-Path -Path $baseDir -ChildPath 'fin_history.json'
         $global:FinHistory = [FinHistoryManager]::new($historyPath)
     }
     return $global:FinHistory
+}
+
+<#
+.SYNOPSIS
+    Changes directory with Fin history tracking, multi-dot parent traversal, and 'cd -'.
+.DESCRIPTION
+    Wraps Set-Location to automatically track visited directories in Fin's persistent
+    directory history across both Windows PowerShell 5.1 and PowerShell 7+.
+    Supports 'cd -' (previous directory) and 'cd ...' / 'cd ....' (multi-level up).
+.EXAMPLE
+    cd C:\Windows
+.EXAMPLE
+    cd ...
+.EXAMPLE
+    cd -
+#>
+function Set-FinLocation {
+    [CmdletBinding(DefaultParameterSetName = 'Path')]
+    param(
+        [Parameter(ParameterSetName = 'Path', Position = 0, ValueFromPipeline = $true, ValueFromPipelineByPropertyName = $true)]
+        [string]$Path,
+
+        [Parameter(ParameterSetName = 'LiteralPath', Mandatory = $true, ValueFromPipelineByPropertyName = $true)]
+        [Alias('PSPath')]
+        [string]$LiteralPath,
+
+        [switch]$PassThru,
+
+        [string]$StackName
+    )
+
+    $history = Get-FinHistory
+    $beforePath = (Get-Location).ProviderPath
+    if ($history.History.Count -eq 0) {
+        $history.Update($beforePath)
+    }
+
+    # Handle 'cd -' consistently across PS 5.1 and PS 7+
+    if ($PSCmdlet.ParameterSetName -eq 'Path' -and $Path -eq '-') {
+        $target = $null
+        if ($global:FinPreviousDirectory -and (Test-Path -Path $global:FinPreviousDirectory)) {
+            $target = $global:FinPreviousDirectory
+        } elseif ($history.Index -gt 0 -and (Test-Path -Path $history.History[$history.Index - 1])) {
+            $target = $history.History[$history.Index - 1]
+        }
+
+        if ($target) {
+            $global:FinPreviousDirectory = $beforePath
+            $res = Microsoft.PowerShell.Management\Set-Location -Path $target -PassThru:$PassThru
+            $history.Update((Get-Location).ProviderPath)
+            if ($PassThru) { return $res }
+        } else {
+            Write-Warning "No previous directory recorded."
+        }
+        return
+    }
+
+    # Expand multi-dot parent shortcuts: '...' -> '..\..', '....' -> '..\..\..', etc.
+    if ($PSCmdlet.ParameterSetName -eq 'Path' -and $Path -match '^\.{3,}$') {
+        $levels = $Path.Length - 1
+        $Path = (@('..') * $levels) -join [System.IO.Path]::DirectorySeparatorChar
+    }
+
+    $setLocParams = @{}
+    if ($PSCmdlet.ParameterSetName -eq 'LiteralPath') {
+        $setLocParams['LiteralPath'] = $LiteralPath
+    } elseif ($PSBoundParameters.ContainsKey('Path')) {
+        $setLocParams['Path'] = $Path
+    }
+    if ($PassThru) { $setLocParams['PassThru'] = $true }
+    if ($PSBoundParameters.ContainsKey('StackName')) { $setLocParams['StackName'] = $StackName }
+
+    $res = Microsoft.PowerShell.Management\Set-Location @setLocParams
+    $afterPath = (Get-Location).ProviderPath
+    if ($afterPath -ne $beforePath) {
+        $global:FinPreviousDirectory = $beforePath
+        $history.Update($afterPath)
+    }
+    if ($PassThru) { return $res }
 }
 
 <#
@@ -84,9 +178,15 @@ function n {
 
     $history = Get-FinHistory
     if (($history.Index + 1) -lt $history.History.Count) {
-        $history.Index++
-        Set-Location $history.History[$history.Index]
-        $history.Save()
+        $target = $history.History[$history.Index + 1]
+        if (Test-Path -Path $target) {
+            $global:FinPreviousDirectory = (Get-Location).ProviderPath
+            $history.Index++
+            Microsoft.PowerShell.Management\Set-Location -Path $target
+            $history.Save()
+        } else {
+            Write-Warning "Next directory in history no longer exists: $target"
+        }
     } else {
         Write-Host "At end of directory history." -ForegroundColor DarkGray
     }
@@ -112,27 +212,33 @@ function p {
 
     $history = Get-FinHistory
     if ($history.Index -gt 0) {
-        $history.Index--
-        Set-Location $history.History[$history.Index]
-        $history.Save()
+        $target = $history.History[$history.Index - 1]
+        if (Test-Path -Path $target) {
+            $global:FinPreviousDirectory = (Get-Location).ProviderPath
+            $history.Index--
+            Microsoft.PowerShell.Management\Set-Location -Path $target
+            $history.Save()
+        } else {
+            Write-Warning "Previous directory in history no longer exists: $target"
+        }
     } else {
         Write-Host "At beginning of directory history." -ForegroundColor DarkGray
     }
 }
 
-# Register the engine event to automatically track directory changes.
-# This event fires just before the prompt is rendered.
-if (-not (Get-EventSubscriber -SourceIdentifier 'PowerShell.OnPromptCommand' -ErrorAction SilentlyContinue)) {
-    Register-EngineEvent -SourceIdentifier PowerShell.OnPromptCommand -Action {
-        $history = Get-FinHistory
-        $currentLocation = (Get-Location).ProviderPath
-        # Only update if the location has actually changed from what we have stored.
-        if ($history.History.Count -eq 0 -or $currentLocation -ne $history.History[$history.Index]) {
-            $history.Update($currentLocation)
-        }
-    } | Out-Null
+# Seed initial working directory into history on module load
+try {
+    $initHistory = Get-FinHistory
+    $initLocation = (Get-Location).ProviderPath
+    if ($initHistory.History.Count -eq 0 -or $initLocation -ne $initHistory.History[$initHistory.Index]) {
+        $initHistory.Update($initLocation)
+    }
+} catch {
+    Write-Verbose "Could not initialize Fin directory history: $($_.Exception.Message)"
 }
 
-# Ensure 'cd' is a standard alias for Set-Location. The event hook above is what
-# robustly captures the location change, so we don't need a custom cd function.
-Set-Alias -Name cd -Value Set-Location -Option AllScope -Force
+# Override 'cd' alias in both Global scope and module export (for non-global dot-sourced callers)
+Set-Alias -Name cd -Value Set-FinLocation -Option AllScope -Force
+Set-Alias -Name cd -Value Set-FinLocation -Scope Global -Option AllScope -Force
+
+Export-ModuleMember -Function Get-FinHistory, Set-FinLocation, n, p -Alias cd

@@ -168,8 +168,12 @@ if (Test-Path $InstallPath) {
                 Remove-Item -Path $_.FullName -Recurse -Force -ErrorAction SilentlyContinue
             } catch {}
         }
-        # Schedule deferred directory cleanup via detached cmd process
-        Start-Process -FilePath "cmd.exe" -ArgumentList "/c timeout /t 1 /nobreak >nul & rmdir /s /q `"$InstallPath`"" -WindowStyle Hidden
+        # Schedule deferred directory cleanup via a safe EncodedCommand PowerShell process (no cmd.exe quoting injection)
+        $escapedPath = $InstallPath -replace "'", "''"
+        $cleanupScript = "Start-Sleep -Seconds 1; if (Test-Path -LiteralPath '$escapedPath') { Remove-Item -LiteralPath '$escapedPath' -Recurse -Force -ErrorAction SilentlyContinue }"
+        $encodedCleanup = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($cleanupScript))
+        $shellExe = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell.exe' }
+        Start-Process -FilePath $shellExe -ArgumentList '-NoProfile', '-WindowStyle', 'Hidden', '-EncodedCommand', $encodedCleanup -WindowStyle Hidden
         Write-Log 'SUCCESS' "Scheduled deferred cleanup of $InstallPath on process exit."
     } else {
         try {

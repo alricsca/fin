@@ -17,7 +17,7 @@
 
 #region helpers
 
-function Test-IsWindows {
+function global:Test-IsWindows {
     [CmdletBinding()]
     param()
     # Prefer the loader-provided platform flag if available, otherwise fall back to
@@ -26,11 +26,12 @@ function Test-IsWindows {
         return $global:FinIsWindows
     }
     if ($PSVersionTable.Platform) { return $PSVersionTable.Platform -eq 'Win32NT' }
+    if ($PSVersionTable.PSEdition -eq 'Desktop') { return $true }
     if ($PSVersionTable.PSEdition -eq 'Core') { return $env:OS -eq 'Windows_NT' }
-    return $false
+    return ($env:OS -eq 'Windows_NT')
 } 
 
-function Test-Command {
+function global:Test-Command {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
@@ -40,7 +41,7 @@ function Test-Command {
     return ($null -ne $cmd)
 }
 
-function New-Table {
+function global:New-Table {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
@@ -67,13 +68,13 @@ function New-Table {
     }
 }
 
-function Write-Heading {
+function global:Write-Heading {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$Text)
     Write-Host "`n$Text" -ForegroundColor Cyan
 }
 
-function Render-Object {
+function global:Render-Object {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
@@ -137,19 +138,21 @@ function global:Get-CpuInfo {
     try {
         if (Test-IsWindows) {
             $cpuCim = Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop
+            $sysType = (Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction SilentlyContinue).SystemType
+            $socketCount = @($cpuCim).Count
             $result = foreach ($c in $cpuCim) {
                 if ($c.L2CacheSize -and $c.L2CacheSize -gt 0) { $l2 = $c.L2CacheSize } else { $l2 = 0 }
                 if ($c.L3CacheSize -and $c.L3CacheSize -gt 0) { $l3 = $c.L3CacheSize } else { $l3 = 0 }
                 [PSCustomObject]@{
                     Name              = ($c.Name -replace '\s+', ' ').Trim()
                     Vendor            = $c.Manufacturer
-                    Sockets           = $cpuCim.Count
+                    Sockets           = $socketCount
                     Cores             = $c.NumberOfCores
                     Threads           = $c.NumberOfLogicalProcessors
                     BaseClockMHz      = $c.MaxClockSpeed
                     L2CacheKB         = $l2
                     L3CacheKB         = $l3
-                    Architecture      = (Get-CimInstance Win32_ComputerSystem).SystemType
+                    Architecture      = $sysType
                 }
             }
             if ($Format) { return New-Table -Data $result -Columns @('Name','Vendor','Cores','Threads','BaseClockMHz','L3CacheKB') }
@@ -369,7 +372,7 @@ function global:Get-UsbInfo {
 
 #region PCI
 
-function Get-PciCategory {
+function global:Get-PciCategory {
     [CmdletBinding()]
     param([Parameter(Mandatory)][string]$NameOrDesc)
 
@@ -422,6 +425,8 @@ function global:Get-PciInfo {
     )
 
     try {
+        $isVerbose = $PSBoundParameters.ContainsKey('Verbose') -and ([bool]$PSBoundParameters['Verbose'])
+
         if (Test-IsWindows) {
             $pnp = Get-CimInstance Win32_PnPEntity -ErrorAction SilentlyContinue |
                    Where-Object { $_.PNPDeviceID -like 'PCI*' -and $_.Status -eq 'OK' }
@@ -444,7 +449,7 @@ function global:Get-PciInfo {
                     DeviceId    = $d.PNPDeviceID
                 }
 
-                if ($PSBoundParameters.ContainsKey('Verbose')) { $obj } else {
+                if ($isVerbose) { $obj } else {
                     [PSCustomObject]@{
                         Name     = $obj.Name
                         Category = $obj.Category
@@ -454,7 +459,7 @@ function global:Get-PciInfo {
             }
 
             if ($Format) {
-                if ($PSBoundParameters.ContainsKey('Verbose')) {
+                if ($isVerbose) {
                     $cols = @('Name','Description','Status','Category','DeviceId')
                 } else {
                     $cols = @('Name','Category','Status')
@@ -467,7 +472,7 @@ function global:Get-PciInfo {
         $nativeCmd = Get-Command -Name 'lspci' -CommandType 'Application' -ErrorAction SilentlyContinue
         if ($nativeCmd) {
             $ar = @()
-            if ($PSBoundParameters.ContainsKey('Verbose')) { $ar += '-v' }
+            if ($isVerbose) { $ar += '-v' }
             $text = & $nativeCmd.Source @ar 2>$null
             if ($Vendor) { $text = $text | Where-Object { $_ -match $Vendor } }
             if ($Class)  { $text = $text | Where-Object { $_ -match $Class } }
@@ -513,7 +518,7 @@ function global:Get-PciInfo {
 .LINK
     lspci
 #>
-function sysinfo {
+function global:sysinfo {
     [CmdletBinding()]
     param(
         [switch]$Summary,
@@ -651,16 +656,11 @@ function sysinfo {
 
 #endregion sysinfo
 
-# Backwards-compatible command wrappers: ensure shorthand commands are available
-# and forward to PowerShell implementations to avoid self-referential recursion.
+# Backwards-compatible global command wrappers (only created if shims haven't already registered them).
+# Defined in Global scope so they never shadow shims in non-global dot-sourced scopes.
 if (-not (Get-Command -Name 'lscpu' -ErrorAction SilentlyContinue)) {
-    function lscpu {
-        [CmdletBinding()]
-        param(
-            [switch]$Format,
-            [switch]$Raw,
-            [Parameter(ValueFromRemainingArguments=$true)][string[]]$RemainingArgs
-        )
+    function global:lscpu {
+        param([switch]$Format, [switch]$Raw, [Parameter(ValueFromRemainingArguments=$true)][string[]]$RemainingArgs)
         $splat = @{}
         if ($Format) { $splat['Format'] = $true }
         if ($Raw) { $splat['Raw'] = $true }
@@ -669,14 +669,8 @@ if (-not (Get-Command -Name 'lscpu' -ErrorAction SilentlyContinue)) {
 }
 
 if (-not (Get-Command -Name 'lsmem' -ErrorAction SilentlyContinue)) {
-    function lsmem {
-        [CmdletBinding()]
-        param(
-            [switch]$Format,
-            [switch]$Raw,
-            [switch]$Summary,
-            [Parameter(ValueFromRemainingArguments=$true)][string[]]$RemainingArgs
-        )
+    function global:lsmem {
+        param([switch]$Format, [switch]$Raw, [switch]$Summary, [Parameter(ValueFromRemainingArguments=$true)][string[]]$RemainingArgs)
         $splat = @{}
         if ($Format) { $splat['Format'] = $true }
         if ($Raw) { $splat['Raw'] = $true }
@@ -686,14 +680,8 @@ if (-not (Get-Command -Name 'lsmem' -ErrorAction SilentlyContinue)) {
 }
 
 if (-not (Get-Command -Name 'lsusb' -ErrorAction SilentlyContinue)) {
-    function lsusb {
-        [CmdletBinding()]
-        param(
-            [switch]$Format,
-            [switch]$Raw,
-            [switch]$Tree,
-            [Parameter(ValueFromRemainingArguments=$true)][string[]]$RemainingArgs
-        )
+    function global:lsusb {
+        param([switch]$Format, [switch]$Raw, [switch]$Tree, [Parameter(ValueFromRemainingArguments=$true)][string[]]$RemainingArgs)
         $splat = @{}
         if ($Format) { $splat['Format'] = $true }
         if ($Raw) { $splat['Raw'] = $true }
@@ -703,13 +691,8 @@ if (-not (Get-Command -Name 'lsusb' -ErrorAction SilentlyContinue)) {
 }
 
 if (-not (Get-Command -Name 'lspci' -ErrorAction SilentlyContinue)) {
-    function lspci {
-        [CmdletBinding()]
-        param(
-            [switch]$Format,
-            [switch]$Raw,
-            [Parameter(ValueFromRemainingArguments=$true)][string[]]$RemainingArgs
-        )
+    function global:lspci {
+        param([switch]$Format, [switch]$Raw, [Parameter(ValueFromRemainingArguments=$true)][string[]]$RemainingArgs)
         $splat = @{}
         if ($Format) { $splat['Format'] = $true }
         if ($Raw) { $splat['Raw'] = $true }

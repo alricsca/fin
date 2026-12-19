@@ -142,3 +142,34 @@ For example, when you type `ping`, the `ping` shim will first look for the nativ
 | `time` | Measures the execution time of a command or script block. (e.g., `time { sleep 2 }`). |
 | `weather`| Gets the weather for a specified city from the `wttr.in` service. |
 | `sudo` | Runs a command with elevated (Administrator) privileges. |
+
+---
+
+## Troubleshooting: Windows Security & Self-Signed Code
+
+Modern Windows 11 security controls can block Fin even though `install.ps1` signs every installed script with a local self-signed certificate (`CN=Fin PowerShell Scripts`).
+
+### Why Self-Signed Scripts Can Be Blocked
+
+- **Smart App Control (SAC):** Built on Windows App Control (WDAC), Smart App Control only trusts code with Microsoft cloud reputation or a publicly trusted Certificate Authority (CA). Locally self-signed certificates do not qualify. When SAC is **On**, Windows blocks Fin scripts or forces PowerShell into **Constrained Language Mode** (`ConstrainedLanguage`), disabling the `.NET` APIs Fin requires.
+- **Controlled Folder Access:** Protects `Documents\` by default, which can cause `Access Denied` errors when `install.ps1` updates `Documents\WindowsPowerShell` or `Documents\PowerShell` profiles.
+- **Mark of the Web (`Zone.Identifier`):** Scripts extracted from a downloaded `.zip` archive are tagged as internet-origin and blocked under `RemoteSigned`.
+- **Group Policy (`MachinePolicy` / `UserPolicy`):** Organization-enforced `Restricted` or `AllSigned` policies override `CurrentUser` execution policy changes.
+
+### What `install.ps1` Detects Automatically
+
+Before modifying any files or profiles, `install.ps1` runs read-only preflight checks (`Test-FinSecurityPreconditions`) for:
+1. PowerShell `LanguageMode` (`FullLanguage` vs `ConstrainedLanguage`).
+2. Smart App Control state (`Off`, `On/Enforced`, or `Evaluation`).
+3. Mark of the Web (`Zone.Identifier`) streams on Fin scripts.
+4. Group Policy execution policy locks (`MachinePolicy` / `UserPolicy`).
+5. Controlled Folder Access status.
+
+Every prompt defaults to **No (`[y/N]`)**. If you decline or cancel—or if an error occurs later in installation—`install.ps1` aborts cleanly and rolls back any changes.
+
+### Recommended Resolutions
+
+- **Smart App Control:** Open **Windows Security → App & browser control → Smart App Control settings** and switch it to **Off** only if you have inspected Fin's scripts and accept the trade-off (lower protection against untrusted apps; on some Windows 11 builds turning SAC off cannot be undone without resetting Windows). **Never** try to disable SAC via registry edits.
+- **Controlled Folder Access:** Open **Windows Security → Virus & threat protection → Ransomware protection → Controlled folder access** and allow `powershell.exe` / `pwsh.exe` rather than disabling antivirus protection.
+- **Mark of the Web:** Confirm the `Unblock-File` prompt during `install.ps1`, or run `Get-ChildItem -Recurse | Unblock-File` in the Fin folder.
+- **Antivirus False Positives:** Inspect the scripts first, then add a scoped folder exclusion for `%USERPROFILE%\fin` instead of disabling real-time protection.

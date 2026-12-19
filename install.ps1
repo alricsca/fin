@@ -3,6 +3,9 @@
     Installs/Configures the Fin PowerShell Environment.
 .DESCRIPTION
     This is a comprehensive, idempotent installer that:
+    0. Runs read-only Windows Security preflight checks (Smart App Control, Language Mode,
+       Mark of the Web, Group Policy execution policies, and Controlled Folder Access),
+       prompting with safe [y/N] defaults and aborting cleanly when needed.
     1. Checks and configures PowerShell execution policy.
     2. Installs and verifies critical dependencies: PSReadLine, oh-my-posh, and fastfetch.
        Rolls back and aborts with clear remediation instructions if dependencies cannot be acquired.
@@ -16,11 +19,15 @@
     The directory to install Fin into. Defaults to "$env:USERPROFILE\fin".
 .PARAMETER SkipExecutionPolicy
     Skips the check and configuration of the execution policy.
+.PARAMETER SkipSecurityCheck
+    Skips the interactive Windows Security preflight checks (Smart App Control,
+    Controlled Folder Access, Mark of the Web, and Group Policy checks).
 #>
 [CmdletBinding()]
 param(
     [string]$InstallPath = (Join-Path $env:USERPROFILE "fin"),
-    [switch]$SkipExecutionPolicy
+    [switch]$SkipExecutionPolicy,
+    [switch]$SkipSecurityCheck
 )
 
 $ErrorActionPreference = 'Stop'
@@ -61,8 +68,15 @@ function Refresh-EnvironmentPath {
 
 function Invoke-FinRollback {
     param([string]$Reason)
+    $hasChanges = ($installState.ModifiedProfiles.Count -gt 0) -or ($null -ne $installState.CertCreated) -or $installState.InstallPathCreated
+
     Write-Log 'ERROR' "=================================================================="
-    Write-Log 'ERROR' "INSTALLATION FAILED: $Reason"
+    Write-Log 'ERROR' "INSTALLATION ABORTED: $Reason"
+    if (-not $hasChanges) {
+        Write-Log 'INFO' "No system changes were made. Fin has not been installed."
+        Write-Log 'ERROR' "=================================================================="
+        return
+    }
     Write-Log 'ERROR' "Rolling back modifications to ensure system stability..."
     Write-Log 'ERROR' "=================================================================="
 
@@ -114,6 +128,208 @@ function Invoke-FinRollback {
     }
 
     Write-Log 'ERROR' "Rollback completed. Fin has not been installed."
+}
+
+function Confirm-UserAction {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Prompt
+    )
+    try {
+        if ([Console]::IsInputRedirected) {
+            Write-Log 'INFO' "Non-interactive input detected; defaulting to 'No' for: $Prompt"
+            return $false
+        }
+    } catch {
+        # Some hosts do not expose Console redirection state; fall through to Read-Host
+    }
+
+    if ($Host.Name -eq 'Default Host') {
+        Write-Log 'INFO' "Non-interactive host detected; defaulting to 'No' for: $Prompt"
+        return $false
+    }
+
+    $response = Read-Host "$Prompt [y/N]"
+    return ($response -match '^(y|yes)$')
+}
+
+function Open-WindowsSecurityPage {
+    param(
+        [Parameter(Mandatory)]
+        [string]$Uri,
+        [Parameter(Mandatory)]
+        [string]$FriendlyName
+    )
+    try {
+        Start-Process -FilePath $Uri -ErrorAction Stop
+        Write-Log 'INFO' "Opened Windows Security ($FriendlyName)."
+    } catch {
+        Write-Log 'WARN' "Could not open Windows Security automatically ($($_.Exception.Message)). Please open Windows Security manually."
+    }
+}
+
+function Get-SmartAppControlState {
+    try {
+        $ciPath = 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy'
+        if (Test-Path -Path $ciPath) {
+            $props = Get-ItemProperty -Path $ciPath -Name 'VerifiedAndReputablePolicyState' -ErrorAction SilentlyContinue
+            if ($null -ne $props -and $null -ne $props.VerifiedAndReputablePolicyState) {
+                return [int]$props.VerifiedAndReputablePolicyState
+            }
+        }
+    } catch {
+        Write-Log 'WARN' "Could not query Smart App Control state: $($_.Exception.Message)"
+    }
+    return $null
+}
+
+function Test-FinSecurityPreconditions {
+    param([switch]$Skip)
+
+    if ($Skip) {
+        Write-Log 'WARN' 'Windows security precondition checks skipped by user request.'
+        return
+    }
+
+    Write-Log 'INFO' "Running Windows security compatibility checks..."
+
+    # 1. Check Smart App Control state (read-only)
+    $sacState = Get-SmartAppControlState
+
+    # 2. Check PowerShell Language Mode
+    $langMode = $ExecutionContext.SessionState.LanguageMode
+    if ($langMode -ne 'FullLanguage') {
+        Write-Log 'WARN' "=================================================================="
+        Write-Log 'WARN' "POWERSHELL CONSTRAINED LANGUAGE MODE DETECTED ($langMode)"
+        Write-Log 'WARN' "=================================================================="
+        Write-Log 'WARN' "Fin requires FullLanguage mode for .NET APIs, certificate trust, and modules."
+        Write-Log 'WARN' "This is commonly enforced by Windows 11 Smart App Control or App Control (WDAC)."
+        Write-Log 'WARN' "Locally self-signed scripts (CN=Fin PowerShell Scripts) are NOT trusted by Smart App Control."
+        if ($sacState -eq 1) {
+            Write-Log 'WARN' "Detected: Smart App Control is currently ON (Enforced)."
+            Write-Log 'WARN' "Note: Turning Smart App Control off reduces protection against untrusted apps,"
+            Write-Log 'WARN' "and on some Windows 11 builds it cannot be re-enabled without resetting Windows."
+            if (Confirm-UserAction -Prompt "Open Windows Security (App & browser control) to review Smart App Control?") {
+                Open-WindowsSecurityPage -Uri 'windowsdefender://appbrowser/' -FriendlyName 'App & browser control'
+            }
+        }
+        throw "PowerShell is running in '$langMode' mode. Resolve Smart App Control / App Control restrictions and re-run install.ps1 in a FullLanguage session."
+    }
+
+    # 3. Check Smart App Control (1 = On/Enforced, 2 = Evaluation)
+    if ($sacState -eq 1) {
+        Write-Log 'WARN' "=================================================================="
+        Write-Log 'WARN' "WINDOWS SMART APP CONTROL IS ON (ENFORCED)"
+        Write-Log 'WARN' "=================================================================="
+        Write-Log 'WARN' "Fin signs its scripts with a locally generated self-signed certificate"
+        Write-Log 'WARN' "('CN=Fin PowerShell Scripts'). Because self-signed certificates lack a"
+        Write-Log 'WARN' "public CA root and Microsoft cloud reputation, Smart App Control will"
+        Write-Log 'WARN' "block Fin's scripts or force PowerShell into Constrained Language Mode."
+        Write-Log 'WARN' ""
+        Write-Log 'WARN' "Trade-off: Turning Smart App Control off lowers protection against untrusted"
+        Write-Log 'WARN' "apps, and on some Windows 11 builds it cannot be turned back on without"
+        Write-Log 'WARN' "resetting Windows. Never attempt to disable it via the registry."
+
+        if (Confirm-UserAction -Prompt "Open Windows Security (App & browser control) now to review Smart App Control?") {
+            Open-WindowsSecurityPage -Uri 'windowsdefender://appbrowser/' -FriendlyName 'App & browser control'
+            if (Confirm-UserAction -Prompt "Have you turned Smart App Control off and want to re-check now?") {
+                $sacState = Get-SmartAppControlState
+                if ($sacState -eq 0) {
+                    Write-Log 'SUCCESS' "Verified: Smart App Control is now Off."
+                } else {
+                    Write-Log 'WARN' "Smart App Control still reports as active (state: $sacState)."
+                    if (-not (Confirm-UserAction -Prompt "Continue installation anyway? (Not recommended - scripts will likely be blocked)")) {
+                        throw "Installation cancelled by user while Smart App Control is enabled."
+                    }
+                }
+            } else {
+                throw "Installation cancelled by user so Smart App Control can be reviewed first. Re-run install.ps1 when ready."
+            }
+        } else {
+            if (-not (Confirm-UserAction -Prompt "Continue installation anyway with Smart App Control ON? (Not recommended)")) {
+                throw "Installation cancelled by user due to Smart App Control."
+            }
+        }
+    } elseif ($sacState -eq 2) {
+        Write-Log 'WARN' "Smart App Control is currently in Evaluation mode."
+        Write-Log 'WARN' "If Windows later promotes it to Enforced, locally self-signed Fin scripts may be blocked."
+        if (Confirm-UserAction -Prompt "Open Windows Security (App & browser control) to review Smart App Control?") {
+            Open-WindowsSecurityPage -Uri 'windowsdefender://appbrowser/' -FriendlyName 'App & browser control'
+        }
+        if (-not (Confirm-UserAction -Prompt "Continue installing Fin while Smart App Control is in Evaluation mode?")) {
+            throw "Installation cancelled by user while Smart App Control is in Evaluation mode."
+        }
+    }
+
+    # 4. Check for Mark of the Web (Zone.Identifier) on downloaded Fin scripts
+    $blockedFiles = @()
+    $candidateFiles = Get-ChildItem -Path $SourcePath -Recurse -Include *.ps1, *.psm1, *.bat -File -ErrorAction SilentlyContinue
+    foreach ($f in $candidateFiles) {
+        try {
+            $stream = Get-Item -Path $f.FullName -Stream 'Zone.Identifier' -ErrorAction SilentlyContinue
+            if ($stream) {
+                $blockedFiles += $f
+            }
+        } catch {
+            # Non-NTFS volumes or restricted environments may not support alternate streams
+        }
+    }
+
+    if ($blockedFiles.Count -gt 0) {
+        Write-Log 'WARN' "Found $($blockedFiles.Count) Fin file(s) marked as downloaded from the internet (Mark of the Web / Zone.Identifier)."
+        Write-Log 'WARN' "Windows blocks execution of marked scripts under RemoteSigned execution policies."
+        if (Confirm-UserAction -Prompt "Unblock these $($blockedFiles.Count) Fin file(s) using Unblock-File?") {
+            foreach ($bf in $blockedFiles) {
+                Unblock-File -Path $bf.FullName -ErrorAction Stop
+            }
+            Write-Log 'SUCCESS' "Unblocked $($blockedFiles.Count) Fin file(s)."
+        } else {
+            throw "Installation aborted: $($blockedFiles.Count) Fin file(s) remain blocked by Windows Mark of the Web. Run 'Get-ChildItem -Recurse | Unblock-File' and retry."
+        }
+    }
+
+    # 5. Check Group Policy Execution Policies (MachinePolicy / UserPolicy)
+    try {
+        $policyList = Get-ExecutionPolicy -List -ErrorAction SilentlyContinue
+        $gpoPolicies = $policyList | Where-Object { $_.Scope -in @('MachinePolicy', 'UserPolicy') -and $_.ExecutionPolicy -ne 'Undefined' }
+        foreach ($gpo in $gpoPolicies) {
+            if ($gpo.ExecutionPolicy -eq 'Restricted') {
+                throw "Group Policy ($($gpo.Scope)) enforces 'Restricted' execution policy, which cannot be overridden by Set-ExecutionPolicy -Scope CurrentUser. Contact your administrator."
+            } elseif ($gpo.ExecutionPolicy -eq 'AllSigned') {
+                Write-Log 'WARN' "Group Policy ($($gpo.Scope)) enforces 'AllSigned'."
+                Write-Log 'WARN' "Self-signed scripts require a trusted root certificate chain (CurrentUser\TrustedPeople alone may not satisfy AllSigned)."
+                if (-not (Confirm-UserAction -Prompt "Continue installation under Group Policy 'AllSigned'?")) {
+                    throw "Installation cancelled by user due to Group Policy 'AllSigned'."
+                }
+            }
+        }
+    } catch {
+        if ($_.Exception.Message -match 'Group Policy') { throw }
+        Write-Log 'WARN' "Could not inspect Group Policy execution policies: $($_.Exception.Message)"
+    }
+
+    # 6. Check Controlled Folder Access (Ransomware Protection)
+    try {
+        if (Get-Command -Name 'Get-MpPreference' -ErrorAction SilentlyContinue) {
+            $mpPref = Get-MpPreference -ErrorAction SilentlyContinue
+            if ($mpPref -and $mpPref.EnableControlledFolderAccess -eq 1) {
+                Write-Log 'WARN' "Windows Controlled Folder Access (Ransomware protection) is ENABLED."
+                Write-Log 'WARN' "It protects your Documents folder and may block PowerShell from updating your `$PROFILE files."
+                Write-Log 'WARN' "You can allow powershell.exe / pwsh.exe through Controlled folder access without disabling antivirus protection."
+                if (Confirm-UserAction -Prompt "Open Windows Security (Ransomware protection) to review Controlled folder access?") {
+                    Open-WindowsSecurityPage -Uri 'windowsdefender://ransomwareprotection/' -FriendlyName 'Ransomware protection'
+                }
+                if (-not (Confirm-UserAction -Prompt "Continue installation with Controlled Folder Access enabled?")) {
+                    throw "Installation cancelled by user due to Controlled Folder Access."
+                }
+            }
+        }
+    } catch {
+        if ($_.Exception.Message -match 'Controlled Folder Access') { throw }
+        # Non-admin or systems without Defender cmdlets: skip silently
+    }
+
+    Write-Log 'SUCCESS' "Windows security compatibility checks passed."
 }
 
 function FinEnsureExecutionPolicy {
@@ -261,6 +477,9 @@ try {
     Write-Log 'INFO' "Starting Fin PowerShell Suite Installation"
     Write-Log 'INFO' "=================================================================="
 
+    # --- 0. WINDOWS SECURITY PREFLIGHT CHECKS ---
+    Test-FinSecurityPreconditions -Skip:$SkipSecurityCheck
+
     # --- 1. EXECUTION POLICY ---
     FinEnsureExecutionPolicy -Skip:$SkipExecutionPolicy
 
@@ -268,7 +487,7 @@ try {
     Write-Log 'INFO' "Checking and acquiring critical dependencies..."
     Assert-ModuleInstalled -Name 'PSReadLine'
     Assert-WingetPackageInstalled -PackageId 'JanDeDobbeleer.OhMyPosh' -CommandName 'oh-my-posh' -FriendlyName 'Oh My Posh' -ManualInstallUrl 'https://ohmyposh.dev'
-    Assert-WingetPackageInstalled -PackageId 'fastfetch.fastfetch' -CommandName 'fastfetch' -FriendlyName 'Fastfetch' -ManualInstallUrl 'https://github.com/fastfetch-cli/fastfetch'
+    Assert-WingetPackageInstalled -PackageId 'Fastfetch-cli.Fastfetch' -CommandName 'fastfetch' -FriendlyName 'Fastfetch' -ManualInstallUrl 'https://github.com/fastfetch-cli/fastfetch'
 
     # --- 3. TARGET DIRECTORY & FILE DEPLOYMENT ---
     Write-Log 'INFO' "Deploying Fin framework to: $InstallPath"
@@ -318,8 +537,9 @@ try {
     $poshInitPath = Join-Path $InstallPath "Posh-Init.ps1"
     try {
         $poshScript = & oh-my-posh init pwsh --print
-        if ($LASTEXITCODE -eq 0 -and (-not [string]::IsNullOrWhiteSpace($poshScript))) {
-            $poshScript | Set-Content -Path $poshInitPath -Encoding UTF8
+        $utf8Bom = New-Object System.Text.UTF8Encoding($true)
+        if ($LASTEXITCODE -eq 0 -and (-not [string]::IsNullOrWhiteSpace(($poshScript -join "`n")))) {
+            [System.IO.File]::WriteAllText($poshInitPath, ($poshScript -join "`r`n"), $utf8Bom)
             Write-Log 'SUCCESS' "Generated dynamic Posh-Init.ps1 successfully."
         } else {
             # Fallback to dynamic loader template if print is unsupported
@@ -328,7 +548,7 @@ if (Get-Command oh-my-posh -ErrorAction SilentlyContinue) {
     oh-my-posh init pwsh | Out-String | Invoke-Expression
 }
 "@
-            $fallbackScript | Set-Content -Path $poshInitPath -Encoding UTF8
+            [System.IO.File]::WriteAllText($poshInitPath, $fallbackScript, $utf8Bom)
             Write-Log 'SUCCESS' "Deployed dynamic fallback Posh-Init.ps1."
         }
     } catch {
@@ -431,7 +651,13 @@ $endDelimiter
             $ahContent = Get-Content -Path $allHostsProfile -Raw -ErrorAction SilentlyContinue
             $ahCleaned = Clean-FinIntegrationFromContent -Content $ahContent
             if ($ahCleaned -ne $ahContent) {
+                if (-not $installState.ModifiedProfiles.ContainsKey($allHostsProfile)) {
+                    $installState.ModifiedProfiles[$allHostsProfile] = $ahContent
+                }
                 Set-Content -Path $allHostsProfile -Value $ahCleaned -Encoding Utf8
+                if (-not [string]::IsNullOrWhiteSpace($ahCleaned)) {
+                    $profilesToSign.Add($allHostsProfile)
+                }
                 Write-Log 'INFO' "Cleaned duplicate Fin entries from: $allHostsProfile"
             }
         }

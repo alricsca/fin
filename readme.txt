@@ -28,6 +28,38 @@ The following dependencies are mandatory and managed by the installer:
 > Note: If any required dependency cannot be acquired or verified, the automated
 > installer will roll back all modifications and abort with clear instructions.
 
+## Windows Security & Self-Signed Code (Important)
+
+Fin signs its installed PowerShell scripts using a locally generated self-signed
+certificate (`CN=Fin PowerShell Scripts`). However, Windows 11's **Smart App Control**
+does NOT trust locally self-signed certificates because they lack a publicly trusted
+Certificate Authority (CA) and Microsoft cloud reputation.
+
+When running `install.ps1`, read-only preflight checks inspect your Windows Security
+state and prompt (`[y/N]`, default No) before modifying your system:
+
+*   **Smart App Control (Windows 11):**
+    When Smart App Control is **On**, Windows blocks self-signed scripts or forces
+    PowerShell into *Constrained Language Mode*, breaking Fin's installer and modules.
+    To use Fin, open **Windows Security -> App & browser control -> Smart App Control**
+    and set it to **Off** (the installer can open this page for you if you confirm).
+    WARNING: Turning off Smart App Control lowers protection against untrusted apps,
+    and on some Windows 11 builds it cannot be re-enabled without resetting Windows.
+    Never edit the registry to disable it.
+
+*   **Controlled Folder Access (Ransomware Protection):**
+    Protects `%USERPROFILE%\Documents` and may block profile updates. Allow
+    `powershell.exe` / `pwsh.exe` via **Windows Security -> Virus & threat protection
+    -> Ransomware protection -> Controlled folder access** (no need to disable AV).
+
+*   **Downloaded Zip Files (Mark of the Web):**
+    If extracted from a downloaded archive, `install.ps1` detects `Zone.Identifier`
+    tags and offers to run `Unblock-File` (`[y/N]`, default No).
+
+*   **Antivirus False Positives:**
+    Do not disable your antivirus globally. If a heuristic scanner flags Fin, review
+    the scripts and add a scoped folder exclusion for `%USERPROFILE%\fin`.
+
 ## Key Features
 
 *   **Directory History Navigation:**

@@ -17,12 +17,12 @@ if ($global:FinLoaded) {
 }
 $global:FinLoaded = $true
 
-# Script root detection
-if ($MyInvocation.MyCommand.CommandType -eq 'ExternalScript') {
+# Script root detection (compatible with PS 5.1 and PS 7+)
+$FinScriptRoot = $PSScriptRoot
+if (-not $FinScriptRoot -and $MyInvocation.MyCommand.Path) {
     $FinScriptRoot = Split-Path -Path $MyInvocation.MyCommand.Path -Parent
-} else {
-    $FinScriptRoot = Split-Path -Path $MyInvocation.PSScriptRoot -Parent
 }
+$global:FinScriptRoot = $FinScriptRoot
 
 # =============================================================================
 # Platform and Version Detection - FIXED FOR PS5.1
@@ -44,6 +44,7 @@ if ($PSVersionTable.Platform) {
 # =============================================================================
 $FinProfileDir = [System.IO.Path]::GetDirectoryName($PROFILE)
 if (-not $FinProfileDir) { $FinProfileDir = (Get-Location).ProviderPath }
+$global:FinProfileDir = $FinProfileDir
 $FinModuleDir = Join-Path -Path $FinScriptRoot -ChildPath 'modules'
 
 # =============================================================================
@@ -65,7 +66,7 @@ if (Test-Path $FinPreferencesPath) {
 # =============================================================================
 # fin dispatcher
 # =============================================================================
-function fin {
+function global:fin {
     <#
     .SYNOPSIS
         Fin master command dispatcher, navigation tool, and history manager.
@@ -166,15 +167,15 @@ function fin {
         $finArgs = $normalized.PassThrough + $normalized.Numbers
 
         if ($finArgs.Count -eq 0) {
-            for ($i = 0; $i -lt $history.History.Count; $i++) {
-                if ($i -eq $history.Index) {
+            for ($idx = 0; $idx -lt $history.History.Count; $idx++) {
+                if ($idx -eq $history.Index) {
                     $marker = " -> "
                     $color = "Green"
                 } else {
                     $marker = "    "
                     $color = "White"
                 }
-                Write-Host ("{0}{1} {2}" -f $marker, $i, $history.History[$i]) -ForegroundColor $color
+                Write-Host ("{0}{1} {2}" -f $marker, $idx, $history.History[$idx]) -ForegroundColor $color
             }
             return
         }
@@ -184,17 +185,27 @@ function fin {
             if ($index -lt 0) {
                 $target = $history.Index + $index
                 if ($target -ge 0 -and $target -lt $history.History.Count) {
-                    $history.Index = $target
-                    Set-Location $history.History[$history.Index]
-                    $history.Save()
+                    $targetPath = $history.History[$target]
+                    if (Test-Path -Path $targetPath) {
+                        $history.Index = $target
+                        Microsoft.PowerShell.Management\Set-Location -Path $targetPath
+                        $history.Save()
+                    } else {
+                        Write-Warning "Directory no longer exists: $targetPath"
+                    }
                 } else {
                     Write-Warning "Relative jump out of range for directory history."
                 }
             } else {
                 if ($index -lt $history.History.Count) {
-                    $history.Index = $index
-                    Set-Location $history.History[$history.Index]
-                    $history.Save()
+                    $targetPath = $history.History[$index]
+                    if (Test-Path -Path $targetPath) {
+                        $history.Index = $index
+                        Microsoft.PowerShell.Management\Set-Location -Path $targetPath
+                        $history.Save()
+                    } else {
+                        Write-Warning "Directory no longer exists: $targetPath"
+                    }
                 } else {
                     Write-Warning "Invalid directory history index: $index"
                 }
@@ -212,7 +223,7 @@ function fin {
 # Initialize Enhanced Environment with Elegant Greeting
 # =============================================================================
 
-function Show-Greeting {
+function global:Show-Greeting {
     if ($global:FinProfileHasErrors) {
         Write-Warning "Errors occurred during profile loading. See Fin-Error.log for details."
         return
@@ -243,7 +254,7 @@ function Show-Greeting {
     }
 }
 
-function Show-FirstRunInfo {
+function global:Show-FirstRunInfo {
     Write-Host "Enhanced Fish environment loaded with 60+ commands!" -ForegroundColor Green
     Write-Host "New commands: time, tar, curl, wget, alias, unalias, export, unset, source, funced, funcsave" -ForegroundColor Yellow
     Write-Host "              seq, yes, xargs, tr, sed, awk, weather, calc, clip, lscpu, lsmem, lsusb, lspci" -ForegroundColor Yellow
@@ -262,7 +273,7 @@ foreach ($module in $moduleLoadOrder) {
     $modulePath = Join-Path $FinModuleDir "$module.psm1"
     if (Test-Path $modulePath) {
         try {
-            Import-Module $modulePath -Force -ErrorAction Stop
+            Import-Module $modulePath -Global -Force -ErrorAction Stop
             Write-Verbose "Imported module: $module"
         } catch {
             $errorMessage = "Failed to import ${module}: $($_.Exception.Message)"
@@ -273,8 +284,8 @@ foreach ($module in $moduleLoadOrder) {
     }
 }
 
-# Dot-source any remaining helper scripts (*.ps1)
-Get-ChildItem -Path $FinModuleDir -Filter '*.ps1' | ForEach-Object {
+# Dot-source any remaining helper scripts (*.ps1), excluding preferences.ps1 (already loaded above)
+Get-ChildItem -Path $FinModuleDir -Filter '*.ps1' | Where-Object { $_.Name -ne 'preferences.ps1' } | ForEach-Object {
     try { 
         . $_.FullName 
         Write-Verbose "Loaded script: $($_.Name)"
@@ -287,10 +298,10 @@ Get-ChildItem -Path $FinModuleDir -Filter '*.ps1' | ForEach-Object {
     }
 }
 
-# Import any other .psm1 modules besides Shims
-Get-ChildItem -Path $FinModuleDir -Filter '*.psm1' | Where-Object { $_.Name -notin ($moduleLoadOrder + 'shims') } | ForEach-Object {
+# Import any additional .psm1 modules not already loaded in $moduleLoadOrder
+Get-ChildItem -Path $FinModuleDir -Filter '*.psm1' | Where-Object { $_.BaseName -notin $moduleLoadOrder } | ForEach-Object {
     try {
-        Import-Module $_.FullName -Force
+        Import-Module $_.FullName -Global -Force
         Write-Verbose "Imported module: $($_.Name)"
     } catch {
         $errorMessage = "Failed to import module: $($_.Name). Error: $($_.Exception.Message)"
@@ -300,11 +311,55 @@ Get-ChildItem -Path $FinModuleDir -Filter '*.psm1' | Where-Object { $_.Name -not
     }
 }
 
+# Load user-persisted functions created via funcsave
+$FinUserFunctionsDir = Join-Path -Path $FinProfileDir -ChildPath 'Functions'
+if (Test-Path -Path $FinUserFunctionsDir) {
+    Get-ChildItem -Path $FinUserFunctionsDir -Filter '*.ps1' -File -ErrorAction SilentlyContinue | ForEach-Object {
+        try {
+            . $_.FullName
+            Write-Verbose "Loaded saved function: $($_.BaseName)"
+        } catch {
+            Write-Warning "Failed to load saved function '$($_.Name)': $($_.Exception.Message)"
+        }
+    }
+}
+
 # Register shims if available
 if (Get-Command 'Register-AllShims' -ErrorAction SilentlyContinue) {
     Register-AllShims
 } else {
     Write-Warning "Register-AllShims function not found. Some commands may not work properly."
+}
+
+# Remove built-in AllScope aliases in BOTH current dot-sourced scope and Global scope
+# for every shimmed command (e.g., ls, ps, man, curl, wget) so Alias > Function precedence
+# cannot silently shadow Fin's shims.
+if ($global:FinRegisteredShims) {
+    foreach ($shimName in $global:FinRegisteredShims) {
+        if (Test-Path -Path "Alias:\$shimName") {
+            Remove-Item -Path "Alias:\$shimName" -Force -ErrorAction SilentlyContinue
+        }
+        if (Get-Alias -Name $shimName -Scope Global -ErrorAction SilentlyContinue) {
+            try { Remove-Item -Path "Alias:\$shimName" -Force -ErrorAction SilentlyContinue } catch {}
+        }
+    }
+}
+
+# Ensure Fin's own aliases win in BOTH Global and current dot-sourced scope
+$finAliases = @{
+    'cd'      = 'Set-FinLocation'
+    'history' = 'Invoke-HistoryUnified'
+    'clear'   = 'clear-enhanced'
+    'tree'    = 'Get-Tree'
+    'date'    = 'Get-DateEnhanced'
+    'uptime'  = 'Get-Uptime'
+}
+foreach ($aName in $finAliases.Keys) {
+    $aTarget = $finAliases[$aName]
+    if (Get-Command -Name $aTarget -ErrorAction SilentlyContinue) {
+        Set-Alias -Name $aName -Value $aTarget -Option AllScope -Force
+        Set-Alias -Name $aName -Value $aTarget -Scope Global -Option AllScope -Force
+    }
 }
 
 # Show greeting on first run

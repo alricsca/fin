@@ -81,10 +81,10 @@ Write-Host "`nTest Summary:`n" -ForegroundColor Cyan
 $results | Format-Table Name, Passed, Error -AutoSize
 
 if ($failed.Count -gt 0) {
-    Write-Host "\nFailures: $($failed.Count)" -ForegroundColor Red
+    Write-Host "`nFailures: $($failed.Count)" -ForegroundColor Red
     $failed | Format-Table -AutoSize
     exit 1
 } else {
-    Write-Host "\nAll smoke tests passed." -ForegroundColor Green
+    Write-Host "`nAll smoke tests passed." -ForegroundColor Green
     exit 0
 }

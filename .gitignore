@@ -1,3 +1,5 @@
 node_modules/
 *.log
 *.code-workspace
+*.thumbprint
+fin_history.json

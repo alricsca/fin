@@ -98,21 +98,48 @@ function Get-NetstatEnhanced {
         [switch]$Numerical
     )
 
-    $connections = Get-NetTCPConnection -ErrorAction SilentlyContinue
-    $listeners = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue
+    $showTcp = $All -or $TCP -or (-not $UDP)
+    $showUdp = $All -or $UDP
 
-    if ($null -eq $connections) { Write-Warning "Could not retrieve TCP connections."; return }
-
-    if ($All -or (-not $Listening -and -not $TCP -and -not $UDP)) {
-        Write-Host "Active TCP Connections" -ForegroundColor $global:FinPreferences.Colors.Info
-        Write-Host ("-" * 60) -ForegroundColor $global:FinPreferences.Colors.Info
-        $connections | Format-Table LocalAddress, LocalPort, RemoteAddress, RemotePort, State -AutoSize
+    if ($showTcp) {
+        if ($Listening -and -not $All) {
+            $listeners = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue
+            if ($null -eq $listeners) {
+                Write-Warning "Could not retrieve listening TCP ports."
+            } else {
+                Write-Host "`nListening TCP Ports" -ForegroundColor $global:FinPreferences.Colors.Info
+                Write-Host ("-" * 60) -ForegroundColor $global:FinPreferences.Colors.Info
+                $listeners | Format-Table LocalAddress, LocalPort, State, OwningProcess -AutoSize
+            }
+        } else {
+            $connections = Get-NetTCPConnection -ErrorAction SilentlyContinue
+            if ($null -eq $connections) {
+                Write-Warning "Could not retrieve TCP connections."
+            } else {
+                Write-Host "Active TCP Connections" -ForegroundColor $global:FinPreferences.Colors.Info
+                Write-Host ("-" * 60) -ForegroundColor $global:FinPreferences.Colors.Info
+                $connections | Format-Table LocalAddress, LocalPort, RemoteAddress, RemotePort, State, OwningProcess -AutoSize
+            }
+            if ($Listening) {
+                $listeners = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue
+                if ($listeners) {
+                    Write-Host "`nListening TCP Ports" -ForegroundColor $global:FinPreferences.Colors.Info
+                    Write-Host ("-" * 60) -ForegroundColor $global:FinPreferences.Colors.Info
+                    $listeners | Format-Table LocalAddress, LocalPort, State, OwningProcess -AutoSize
+                }
+            }
+        }
     }
 
-    if ($Listening -and $listeners) {
-        Write-Host "`nListening TCP Ports" -ForegroundColor $global:FinPreferences.Colors.Info
-        Write-Host ("-" * 60) -ForegroundColor $global:FinPreferences.Colors.Info
-        $listeners | Format-Table LocalAddress, LocalPort, State -AutoSize
+    if ($showUdp) {
+        $udpEndpoints = Get-NetUDPEndpoint -ErrorAction SilentlyContinue
+        if ($null -eq $udpEndpoints) {
+            Write-Warning "Could not retrieve UDP endpoints."
+        } else {
+            Write-Host "`nUDP Endpoints" -ForegroundColor $global:FinPreferences.Colors.Info
+            Write-Host ("-" * 60) -ForegroundColor $global:FinPreferences.Colors.Info
+            $udpEndpoints | Format-Table LocalAddress, LocalPort, OwningProcess -AutoSize
+        }
     }
 }
 
@@ -169,9 +196,10 @@ function Get-TopEnhanced {
         $processes | Format-Table -AutoSize
         $cpuUsage = (Get-CimInstance -ClassName Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
         $memory = Get-CimInstance -ClassName Win32_OperatingSystem
-        $usedMemory = ($memory.TotalVisibleMemorySize - $memory.FreePhysicalMemory) / 1MB
-        $totalMemory = $memory.TotalVisibleMemorySize / 1MB
-        $memoryPercent = [math]::Round(($usedMemory / $totalMemory) * 100, 2)
+        # Win32_OperatingSystem reports memory in kilobytes (KB), so divide by 1KB to get MB
+        $usedMemory = ($memory.TotalVisibleMemorySize - $memory.FreePhysicalMemory) / 1KB
+        $totalMemory = $memory.TotalVisibleMemorySize / 1KB
+        $memoryPercent = if ($totalMemory -gt 0) { [math]::Round(($usedMemory / $totalMemory) * 100, 2) } else { 0 }
         Write-Host "System Summary:" -ForegroundColor $global:FinPreferences.Colors.Warning
         Write-Host ("CPU Usage: {0}% | Memory: {1}MB/{2}MB ({3}%)" -f [math]::Round($cpuUsage, 2), [math]::Round($usedMemory, 2), [math]::Round($totalMemory, 2), $memoryPercent)
         if ($Continuous) { Start-Sleep -Seconds $Delay }
@@ -198,27 +226,48 @@ function Test-PingEnhanced {
     $pingCount = 0
     $successCount = 0
     $totalTime = 0
+    $minTime = $null
+    $maxTime = $null
 
     do {
         try {
-            $result = Test-Connection -ComputerName $Target -Count 1 -TimeoutSeconds ($Timeout / 1000) -ErrorAction Stop
-            $pingCount++; $successCount++; $totalTime += $result.ResponseTime
-            Write-Host ("Reply from {0}: bytes={1} time={2}ms TTL={3}" -f $result.Address, $result.BufferSize, $result.ResponseTime, $result.ResponseTimeToLive) -ForegroundColor $global:FinPreferences.Colors.Success
+            if ($PSVersionTable.PSVersion.Major -ge 7) {
+                $timeoutSec = [math]::Max(1, [int][math]::Ceiling($Timeout / 1000))
+                $result = Test-Connection -TargetName $Target -Count 1 -TimeoutSeconds $timeoutSec -ErrorAction Stop | Select-Object -First 1
+                $replyAddr = if ($result.Address) { $result.Address } else { $Target }
+                $replyBytes = if ($result.Buffer) { $result.Buffer.Length } else { 32 }
+                $replyMs = [int]$result.Latency
+                $replyTtl = if ($result.Options) { $result.Options.Ttl } else { 'N/A' }
+            } else {
+                $result = Test-Connection -ComputerName $Target -Count 1 -ErrorAction Stop | Select-Object -First 1
+                $replyAddr = if ($result.ProtocolAddress) { $result.ProtocolAddress } else { $result.Address }
+                $replyBytes = $result.BufferSize
+                $replyMs = [int]$result.ResponseTime
+                $replyTtl = $result.ResponseTimeToLive
+            }
+
+            $pingCount++
+            $successCount++
+            $totalTime += $replyMs
+            if ($null -eq $minTime -or $replyMs -lt $minTime) { $minTime = $replyMs }
+            if ($null -eq $maxTime -or $replyMs -gt $maxTime) { $maxTime = $replyMs }
+            Write-Host ("Reply from {0}: bytes={1} time={2}ms TTL={3}" -f $replyAddr, $replyBytes, $replyMs, $replyTtl) -ForegroundColor $global:FinPreferences.Colors.Success
         }
         catch {
             Write-Host "Request timed out." -ForegroundColor $global:FinPreferences.Colors.Error
             $pingCount++
         }
+
         if (-not $Continuous -and $pingCount -ge $Count) { break }
-        if ($Continuous) { Start-Sleep -Seconds 1 }
-    } while ($Continuous)
+        if ($Continuous -or $pingCount -lt $Count) { Start-Sleep -Seconds 1 }
+    } while ($Continuous -or ($pingCount -lt $Count))
 
     if ($pingCount -gt 0) {
         Write-Host "`nPing statistics for $Target :" -ForegroundColor $global:FinPreferences.Colors.Info
         Write-Host ("    Packets: Sent = {0}, Received = {1}, Lost = {2} ({3}% loss)," -f $pingCount, $successCount, ($pingCount - $successCount), [math]::Round((($pingCount - $successCount) / $pingCount) * 100, 2))
         if ($successCount -gt 0) {
             Write-Host ("Approximate round trip times in milli-seconds:")
-            Write-Host ("    Minimum = {0}ms, Maximum = {1}ms, Average = {2}ms" -f ($result.ResponseTime), ($result.ResponseTime), [math]::Round($totalTime / $successCount, 2))
+            Write-Host ("    Minimum = {0}ms, Maximum = {1}ms, Average = {2}ms" -f $minTime, $maxTime, [math]::Round($totalTime / $successCount, 2))
         }
     }
 }
@@ -318,18 +367,43 @@ function Get-DiskUsage {
 #>
 function Get-WordCount {
     [CmdletBinding()]
-    param([string]$File, [switch]$Lines, [switch]$Words, [switch]$Characters)
-    if ($File) { $content = Get-Content -Path $File -Raw } else { $content = $Input | Out-String }
-    $lineCount = 0; $wordCount = 0; $charCount = 0
-    if ($content) {
-        $lineCount = ($content -split "`n").Count
-        $wordCount = ($content -split "\s+" | Where-Object { $_ }).Count
-        $charCount = $content.Length
+    param(
+        [Parameter(Position = 0)]
+        [string]$File,
+        [Parameter(ValueFromPipeline = $true)]
+        [object]$InputObject,
+        [Alias('l')][switch]$Lines,
+        [Alias('w')][switch]$Words,
+        [Alias('c','m')][switch]$Characters
+    )
+    begin {
+        $pipedItems = [System.Collections.Generic.List[string]]::new()
     }
-    if ($Lines) { return $lineCount }
-    if ($Words) { return $wordCount }
-    if ($Characters) { return $charCount }
-    Write-Host ("{0} {1} {2} {3}" -f $lineCount, $wordCount, $charCount, $File)
+    process {
+        if ($PSBoundParameters.ContainsKey('InputObject') -and $null -ne $InputObject) {
+            $pipedItems.Add([string]$InputObject)
+        }
+    }
+    end {
+        if ($File) {
+            $content = Get-Content -Path $File -Raw -ErrorAction Stop
+            $lineCount = if ([string]::IsNullOrEmpty($content)) { 0 } else { @(($content -replace "\r?\n$", "") -split "\r?\n").Count }
+        } else {
+            $lineCount = $pipedItems.Count
+            $content = $pipedItems -join "`n"
+        }
+
+        $wordCount = 0
+        $charCount = 0
+        if ($content) {
+            $wordCount = @($content -split "\s+" | Where-Object { $_ }).Count
+            $charCount = $content.Length
+        }
+        if ($Lines) { return $lineCount }
+        if ($Words) { return $wordCount }
+        if ($Characters) { return $charCount }
+        Write-Host ("{0} {1} {2} {3}" -f $lineCount, $wordCount, $charCount, $File)
+    }
 }
 
 <#
@@ -340,10 +414,32 @@ function Get-WordCount {
 .EXAMPLE
   Get-Head -File file.txt -Lines 5
 #>
-function Get-Head { 
-    [CmdletBinding()] 
-    param([string]$File, [int]$Lines = 10) 
-    if ($File) { Get-Content -Path $File -TotalCount $Lines } else { $input | Select-Object -First $Lines } 
+function Get-Head {
+    [CmdletBinding()]
+    param(
+        [Parameter(Position = 0)]
+        [string]$File,
+        [Parameter(Position = 1)]
+        [int]$Lines = 10,
+        [Parameter(ValueFromPipeline = $true)]
+        [object]$InputObject
+    )
+    begin {
+        $emitted = 0
+    }
+    process {
+        if (-not $File -and $PSBoundParameters.ContainsKey('InputObject')) {
+            if ($emitted -lt $Lines) {
+                $emitted++
+                $InputObject
+            }
+        }
+    }
+    end {
+        if ($File) {
+            Get-Content -Path $File -TotalCount $Lines
+        }
+    }
 }
 
 <#
@@ -356,22 +452,33 @@ function Get-Head {
 #>
 function Get-Tail {
     [CmdletBinding()]
-    param([string]$File, [int]$Lines = 10, [switch]$Follow)
-    if ($File -and $Follow) {
-        $position = 0
-        do {
-            if (Test-Path $File) {
-                $content = Get-Content -Path $File
-                if ($content.Count -gt $position) {
-                    $content[$position..($content.Count - 1)] | ForEach-Object { $_ }
-                    $position = $content.Count
-                }
-            }
-            Start-Sleep -Seconds 1
-        } while ($true)
+    param(
+        [Parameter(Position = 0)]
+        [string]$File,
+        [Parameter(Position = 1)]
+        [int]$Lines = 10,
+        [Alias('f')]
+        [switch]$Follow,
+        [Parameter(ValueFromPipeline = $true)]
+        [object]$InputObject
+    )
+    begin {
+        $buffer = [System.Collections.Generic.List[object]]::new()
     }
-    elseif ($File) { Get-Content -Path $File | Select-Object -Last $Lines }
-    else { $input | Select-Object -Last $Lines }
+    process {
+        if (-not $File -and $PSBoundParameters.ContainsKey('InputObject')) {
+            $buffer.Add($InputObject)
+        }
+    }
+    end {
+        if ($File -and $Follow) {
+            Get-Content -Path $File -Tail $Lines -Wait
+        } elseif ($File) {
+            Get-Content -Path $File -Tail $Lines
+        } else {
+            $buffer | Select-Object -Last $Lines
+        }
+    }
 }
 
 <#
@@ -459,32 +566,69 @@ function Get-WgetRequest {
 .EXAMPLE
   'hello' | Convert-Tr 'a-z' 'A-Z'
 #>
+function Expand-TrCharSet {
+    param([string]$Set)
+    if ([string]::IsNullOrEmpty($Set)) { return '' }
+    $sb = New-Object System.Text.StringBuilder
+    for ($i = 0; $i -lt $Set.Length; $i++) {
+        if ($i + 2 -lt $Set.Length -and $Set[$i + 1] -eq '-') {
+            $startCode = [int][char]$Set[$i]
+            $endCode = [int][char]$Set[$i + 2]
+            if ($startCode -le $endCode) {
+                for ($c = $startCode; $c -le $endCode; $c++) {
+                    [void]$sb.Append([char]$c)
+                }
+                $i += 2
+                continue
+            }
+        }
+        [void]$sb.Append($Set[$i])
+    }
+    return $sb.ToString()
+}
+
 function Convert-Tr {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory = $true, Position = 0)]
         [string]$Set1,
 
-        [Parameter(Mandatory = $true, Position = 1)]
-        [string]$Set2,
+        [Parameter(Position = 1)]
+        [string]$Set2 = '',
+
+        [Alias('d')]
+        [switch]$Delete,
 
         [Parameter(ValueFromPipeline = $true)]
         [string]$InputObject
     )
 
+    begin {
+        $expanded1 = Expand-TrCharSet -Set $Set1
+        $expanded2 = Expand-TrCharSet -Set $Set2
+    }
     process {
-        if ($Set1 -eq $Set2) {
-            $InputObject
-        }
-        else {
-            $charArray = $InputObject.ToCharArray()
-            for ($i = 0; $i -lt $charArray.Length; $i++) {
-                $index = $Set1.IndexOf($charArray[$i])
-                if ($index -ne -1) {
-                    $charArray[$i] = $Set2[$index]
+        if ($null -eq $InputObject) { return }
+        if ($Delete) {
+            $sb = New-Object System.Text.StringBuilder
+            foreach ($ch in $InputObject.ToCharArray()) {
+                if ($expanded1.IndexOf($ch) -eq -1) {
+                    [void]$sb.Append($ch)
                 }
             }
-            [string]::new($charArray)
+            $sb.ToString()
+        } elseif ($expanded1 -eq $expanded2 -or $expanded2.Length -eq 0) {
+            $InputObject
+        } else {
+            $charArray = $InputObject.ToCharArray()
+            for ($i = 0; $i -lt $charArray.Length; $i++) {
+                $index = $expanded1.IndexOf($charArray[$i])
+                if ($index -ne -1) {
+                    $targetIdx = [math]::Min($index, $expanded2.Length - 1)
+                    $charArray[$i] = $expanded2[$targetIdx]
+                }
+            }
+            -join $charArray
         }
     }
 }
@@ -510,21 +654,25 @@ function Select-Sed {
     )
 
     begin { $allInput = @() }
-    process { if ($InputObject) { $allInput += $InputObject } }
+    process { if ($PSBoundParameters.ContainsKey('InputObject') -and $null -ne $InputObject) { $allInput += $InputObject } }
     end {
         if ($File) { $allInput = Get-Content -Path $File }
 
-        if ($Expression -match '^s/(.+)/(.*)/([g]*)$') {
+        if ($Expression -match '^s/(.+?)/(.*)/([gi]*)$') {
             $pattern = $Matches[1]
             $replacement = $Matches[2]
-            $global = $Matches[3] -eq 'g'
+            $flags = $Matches[3]
+            $global = $flags -match 'g'
+            $ignoreCase = $flags -match 'i'
+            $regexOptions = if ($ignoreCase) { [System.Text.RegularExpressions.RegexOptions]::IgnoreCase } else { [System.Text.RegularExpressions.RegexOptions]::None }
+            $regex = New-Object System.Text.RegularExpressions.Regex($pattern, $regexOptions)
 
             foreach ($line in $allInput) {
                 if ($global) {
-                    $line -replace $pattern, $replacement
+                    $regex.Replace($line, $replacement)
                 }
                 else {
-                    $line -replace $pattern, $replacement, 1
+                    $regex.Replace($line, $replacement, 1)
                 }
             }
         }
@@ -569,20 +717,26 @@ function sudo {
         [Parameter(Mandatory = $true, Position = 0)]
         [string]$Command,
 
-        [Parameter(Position = 1)]
-        [string[]]$Arguments
+        [Parameter(Position = 1, ValueFromRemainingArguments = $true)]
+        [string[]]$Arguments = @()
     )
 
-    if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = "powershell"
-        $psi.Arguments = "-Command `"$Command $Arguments`""
-        $psi.Verb = "RunAs"
-        $process = [System.Diagnostics.Process]::Start($psi)
-        $process.WaitForExit()
+    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $isAdmin) {
+        $shellExe = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell.exe' }
+        $escapedCmd = $Command -replace "'", "''"
+        $argTokens = foreach ($a in $Arguments) { "'$($a -replace "'", "''")'" }
+        $invokeLine = if ($argTokens) { "& '$escapedCmd' $($argTokens -join ' ')" } else { "& '$escapedCmd'" }
+        $encoded = [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($invokeLine))
+        $proc = Start-Process -FilePath $shellExe -ArgumentList '-NoProfile', '-EncodedCommand', $encoded -Verb RunAs -PassThru
+        if ($proc) { $proc.WaitForExit() }
     }
     else {
-        Invoke-Expression "$Command $Arguments"
+        if ($Arguments.Count -gt 0) {
+            & $Command @Arguments
+        } else {
+            & $Command
+        }
     }
 }
 
@@ -602,49 +756,96 @@ function su {
     )
 
     $credential = Get-Credential -UserName $User
-    Start-Process powershell -Credential $credential
+    $shellExe = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell.exe' }
+    Start-Process $shellExe -Credential $credential
 }
 
-Set-Alias -Name su -Value su -Scope Global -Force
+# (Self-referential aliases for su/sudo/gzip/gunzip/scp were removed because they shadow the functions of the same name)
 
 <#
 .SYNOPSIS
   A PowerShell implementation of the gzip command.
 .DESCRIPTION
-  This function is a wrapper for Compress-Archive, providing a gzip-like experience in PowerShell.
+  Compresses a file into standard RFC 1952 .gz format using .NET GZipStream.
 .EXAMPLE
   gzip "file.txt"
 #>
 function gzip {
     [CmdletBinding()]
     param (
-        [Parameter(Mandatory = $true, ValueFromPipeline = $true)]
-        [string]$Path
+        [Parameter(Mandatory = $true, ValueFromPipeline = $true, Position = 0)]
+        [string]$Path,
+        [string]$DestinationPath
     )
 
-    Compress-Archive -Path $Path -DestinationPath "$Path.gz"
+    process {
+        $resolved = (Resolve-Path -Path $Path -ErrorAction Stop).ProviderPath
+        $outPath = if ($DestinationPath) { $DestinationPath } else { "$resolved.gz" }
+        $inStream = [System.IO.File]::OpenRead($resolved)
+        try {
+            $outStream = [System.IO.File]::Create($outPath)
+            try {
+                $gzStream = New-Object System.IO.Compression.GZipStream($outStream, [System.IO.Compression.CompressionMode]::Compress)
+                try {
+                    $inStream.CopyTo($gzStream)
+                } finally {
+                    $gzStream.Dispose()
+                }
+            } finally {
+                $outStream.Dispose()
+            }
+        } finally {
+            $inStream.Dispose()
+        }
+    }
 }
 
 <#
 .SYNOPSIS
   A PowerShell implementation of the gunzip command.
 .DESCRIPTION
-  This function is a wrapper for Expand-Archive, providing a gunzip-like experience in PowerShell.
+  Decompresses a standard .gz file using .NET GZipStream.
 .EXAMPLE
   gunzip "file.txt.gz"
 #>
 function gunzip {
     [CmdletBinding()]
     param (
-        [Parameter(Mandatory = $true, ValueFromPipeline = $true)]
-        [string]$Path
+        [Parameter(Mandatory = $true, ValueFromPipeline = $true, Position = 0)]
+        [string]$Path,
+        [string]$DestinationPath
     )
 
-    $destination = $Path.Substring(0, $Path.Length - 3)
-    Expand-Archive -Path $Path -DestinationPath $destination
+    process {
+        $resolved = (Resolve-Path -Path $Path -ErrorAction Stop).ProviderPath
+        if ($DestinationPath) {
+            $outPath = $DestinationPath
+        } elseif ($resolved -match '\.gz$') {
+            $outPath = $resolved.Substring(0, $resolved.Length - 3)
+        } else {
+            throw "Input file '$resolved' does not end with .gz. Specify -DestinationPath."
+        }
+
+        $inStream = [System.IO.File]::OpenRead($resolved)
+        try {
+            $gzStream = New-Object System.IO.Compression.GZipStream($inStream, [System.IO.Compression.CompressionMode]::Decompress)
+            try {
+                $outStream = [System.IO.File]::Create($outPath)
+                try {
+                    $gzStream.CopyTo($outStream)
+                } finally {
+                    $outStream.Dispose()
+                }
+            } finally {
+                $gzStream.Dispose()
+            }
+        } finally {
+            $inStream.Dispose()
+        }
+    }
 }
 
-function scp {
+function Copy-ScpRemoting {
     [CmdletBinding()]
     param (
         [Parameter(Mandatory = $true)]
@@ -654,9 +855,17 @@ function scp {
         [string]$Destination
     )
 
-    $session = New-PSSession -ComputerName $Destination.Split(':')[0]
-    Copy-Item -Path $Source -Destination $Destination.Split(':')[1] -ToSession $session
-    Remove-PSSession -Session $session
+    $parts = $Destination.Split(':', 2)
+    if ($parts.Count -lt 2) {
+        Write-Error "Destination must be in 'host:path' format."
+        return
+    }
+    $session = New-PSSession -ComputerName $parts[0]
+    try {
+        Copy-Item -Path $Source -Destination $parts[1] -ToSession $session
+    } finally {
+        Remove-PSSession -Session $session -ErrorAction SilentlyContinue
+    }
 }
 
 function Get-Uptime {
@@ -673,11 +882,7 @@ function Get-Uptime {
     Write-Output "Uptime: $days days, $hours hours, $minutes minutes, $seconds seconds"
 }
 
-Set-Alias -Name sudo -Value sudo -Scope Global -Force
-Set-Alias -Name gzip -Value gzip -Scope Global -Force
-Set-Alias -Name gunzip -Value gunzip -Scope Global -Force
-Set-Alias -Name scp -Value scp -Scope Global -Force
-Set-Alias -Name uptime -Value Get-Uptime -Scope Global -Force
+Set-Alias -Name uptime -Value Get-Uptime -Scope Global -Option AllScope -Force
 
 
 
@@ -869,25 +1074,38 @@ function base64 {
         [switch]$Decode,
         [string]$File
     )
-    
-    if ($File) {
-        if ($Decode) {
-            $bytes = [Convert]::FromBase64String((Get-Content -Path $File -Raw))
-            [System.Text.Encoding]::UTF8.GetString($bytes)
-        }
-        else {
-            $bytes = [System.Text.Encoding]::UTF8.GetBytes((Get-Content -Path $File -Raw))
-            [Convert]::ToBase64String($bytes)
+
+    begin {
+        $pipedLines = [System.Collections.Generic.List[string]]::new()
+    }
+    process {
+        if (-not $File -and $PSBoundParameters.ContainsKey('InputObject') -and $null -ne $InputObject) {
+            $pipedLines.Add($InputObject)
         }
     }
-    else {
-        if ($Decode) {
-            $bytes = [Convert]::FromBase64String($InputObject)
-            [System.Text.Encoding]::UTF8.GetString($bytes)
+    end {
+        if ($File) {
+            $resolved = (Resolve-Path -Path $File -ErrorAction Stop).ProviderPath
+            if ($Decode) {
+                $rawText = (Get-Content -Path $resolved -Raw).Trim()
+                $bytes = [Convert]::FromBase64String($rawText)
+                [System.Text.Encoding]::UTF8.GetString($bytes)
+            }
+            else {
+                $bytes = [System.IO.File]::ReadAllBytes($resolved)
+                [Convert]::ToBase64String($bytes)
+            }
         }
         else {
-            $bytes = [System.Text.Encoding]::UTF8.GetBytes($InputObject)
-            [Convert]::ToBase64String($bytes)
+            $text = $pipedLines -join "`n"
+            if ($Decode) {
+                $bytes = [Convert]::FromBase64String($text.Trim())
+                [System.Text.Encoding]::UTF8.GetString($bytes)
+            }
+            else {
+                $bytes = [System.Text.Encoding]::UTF8.GetBytes($text)
+                [Convert]::ToBase64String($bytes)
+            }
         }
     }
 }
@@ -898,11 +1116,12 @@ function base64 {
     Fish-like alias manager for listing and creating aliases.
 .DESCRIPTION
     When invoked without parameters, lists user-defined aliases in a table.
-    When invoked with Name and Value, sets a global alias.
+    When invoked with Name and Value, sets a global alias (or global wrapper
+    function if Value includes command arguments like 'ls -l').
 .PARAMETER Name
     Name of the alias.
 .PARAMETER Value
-    Target command or function definition.
+    Target command or command with arguments.
 .EXAMPLE
     alias
     Lists active aliases.
@@ -918,9 +1137,34 @@ function alias {
         [string]$Name,
         [string]$Value
     )
-    
+
     if ($Name -and $Value) {
-        Set-Alias -Name $Name -Value $Value -Scope Global
+        $trimmed = $Value.Trim()
+        if ($trimmed -match '\s') {
+            # PowerShell Set-Alias cannot include arguments; create a global wrapper function
+            if (Test-Path "Alias:\$Name") {
+                Remove-Item -Path "Alias:\$Name" -Force -ErrorAction SilentlyContinue
+            }
+            $tokens = @([System.Management.Automation.PSParser]::Tokenize($trimmed, [ref]$null) | ForEach-Object { $_.Content })
+            if ($tokens.Count -gt 0) {
+                $cmdTarget = $tokens[0]
+                $fixedArgs = if ($tokens.Count -gt 1) { @($tokens[1..($tokens.Count - 1)]) } else { @() }
+                $wrapper = {
+                    if ($fixedArgs.Count -gt 0 -and $args.Count -gt 0) {
+                        & $cmdTarget @fixedArgs @args
+                    } elseif ($fixedArgs.Count -gt 0) {
+                        & $cmdTarget @fixedArgs
+                    } elseif ($args.Count -gt 0) {
+                        & $cmdTarget @args
+                    } else {
+                        & $cmdTarget
+                    }
+                }.GetNewClosure()
+                Set-Item -Path "Function:\Global:$Name" -Value $wrapper -Force
+            }
+        } else {
+            Set-Alias -Name $Name -Value $trimmed -Scope Global -Force
+        }
     }
     else {
         Get-Alias | Where-Object { $_.Source -notlike "*.dll" } | Format-Table Name, Definition -AutoSize
@@ -929,7 +1173,7 @@ function alias {
 
 <#
 .SYNOPSIS
-    Removes an alias from the current PowerShell session.
+    Removes an alias (or argument-bearing alias wrapper function) from the current session.
 .PARAMETER Name
     Name of the alias to remove.
 .EXAMPLE
@@ -940,7 +1184,13 @@ function alias {
 function unalias {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$Name)
-    Remove-Item -Path Alias:$Name -Force -ErrorAction SilentlyContinue
+    if (Test-Path -Path "Alias:\$Name") {
+        Remove-Item -Path "Alias:\$Name" -Force -ErrorAction SilentlyContinue
+    }
+    if (Get-Command -Name $Name -CommandType Function -ErrorAction SilentlyContinue) {
+        Remove-Item -Path "Function:\Global:$Name" -Force -ErrorAction SilentlyContinue
+        Remove-Item -Path "Function:\$Name" -Force -ErrorAction SilentlyContinue
+    }
 }
 
 <#
@@ -994,7 +1244,19 @@ function unset {
 function source {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$File)
+    if (-not (Test-Path -Path $File)) {
+        Write-Error "File not found: $File"
+        return
+    }
+    $beforeFuncs = @{}
+    Get-ChildItem Function:\ | ForEach-Object { $beforeFuncs[$_.Name] = $_.ScriptBlock.ToString() }
     . $File
+    # Promote newly defined or modified functions to Global scope so they persist after 'source' exits
+    Get-ChildItem Function:\ | ForEach-Object {
+        if (-not $beforeFuncs.ContainsKey($_.Name) -or $beforeFuncs[$_.Name] -ne $_.ScriptBlock.ToString()) {
+            Set-Item -Path "Function:\Global:$($_.Name)" -Value $_.ScriptBlock -Force
+        }
+    }
 }
 
 <#
@@ -1002,7 +1264,8 @@ function source {
     Interactively edits a function in Notepad.
 .DESCRIPTION
     Extracts the script block of a function, writes it to a temporary file,
-    and opens Notepad. Upon saving and exiting, the function is re-compiled in the session.
+    and opens Notepad (waiting until it closes). Upon saving and exiting, the
+    function is re-compiled in the Global session scope.
 .PARAMETER Name
     Name of the function to edit.
 .EXAMPLE
@@ -1013,26 +1276,34 @@ function source {
 function funced {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$Name)
-    
+
     $function = Get-Command -Name $Name -CommandType Function -ErrorAction SilentlyContinue
     if (-not $function) {
         Write-Error "Function $Name does not exist."
         return
     }
-    
-    $definition = $function.ScriptBlock
+
+    $definition = $function.ScriptBlock.ToString()
     $tempFile = [System.IO.Path]::GetTempFileName()
-    $definition | Out-File -FilePath $tempFile -Encoding UTF8
-    
-    # Open in default editor
-    notepad $tempFile
-    
-    $newDefinition = Get-Content -Path $tempFile -Raw
-    Remove-Item $tempFile
-    
-    if ($newDefinition -ne $definition) {
-        Invoke-Expression "function $Name { $newDefinition }"
-        Write-Host "Function $Name updated."
+    try {
+        Set-Content -Path $tempFile -Value $definition -Encoding UTF8
+
+        # Open in Notepad and wait for editor to close
+        $editor = if ($env:EDITOR) { $env:EDITOR } else { 'notepad.exe' }
+        Start-Process -FilePath $editor -ArgumentList "`"$tempFile`"" -Wait
+
+        $newDefinition = Get-Content -Path $tempFile -Raw
+        if ($null -ne $newDefinition -and $newDefinition.Trim() -ne $definition.Trim()) {
+            $newBlock = [ScriptBlock]::Create($newDefinition)
+            Set-Item -Path "Function:\Global:$Name" -Value $newBlock -Force
+            Write-Host "Function $Name updated."
+        } else {
+            Write-Host "No changes made to function $Name."
+        }
+    } finally {
+        if (Test-Path -Path $tempFile) {
+            Remove-Item -Path $tempFile -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -1040,7 +1311,7 @@ function funced {
 .SYNOPSIS
     Saves a session function to disk for persistence.
 .DESCRIPTION
-    Writes the function definition to $PROFILE\Functions\<Name>.ps1.
+    Writes a reloadable function definition to $PROFILE\Functions\<Name>.ps1.
 .PARAMETER Name
     Name of the function to persist.
 .EXAMPLE
@@ -1051,21 +1322,22 @@ function funced {
 function funcsave {
     [CmdletBinding()]
     param([Parameter(Mandatory = $true)][string]$Name)
-    
+
     $function = Get-Command -Name $Name -CommandType Function -ErrorAction SilentlyContinue
     if (-not $function) {
         Write-Error "Function $Name does not exist."
         return
     }
-    
-    $profileDir = Split-Path -Path $PROFILE -Parent
+
+    $profileDir = if ($global:FinProfileDir) { $global:FinProfileDir } else { Split-Path -Path $PROFILE -Parent }
     $functionsDir = Join-Path $profileDir 'Functions'
     if (-not (Test-Path $functionsDir)) {
-        New-Item -ItemType Directory -Path $functionsDir -Force
+        New-Item -ItemType Directory -Path $functionsDir -Force | Out-Null
     }
-    
+
     $functionFile = Join-Path $functionsDir "$Name.ps1"
-    $function.ScriptBlock | Out-File -FilePath $functionFile -Encoding UTF8
+    $scriptContent = "function global:$Name {`r`n$($function.ScriptBlock.ToString())`r`n}"
+    Set-Content -Path $functionFile -Value $scriptContent -Encoding UTF8
     Write-Host "Function $Name saved to $functionFile."
 }
 
@@ -1089,22 +1361,37 @@ function funcsave {
 function seq {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory = $true)]
+        [Parameter(Mandatory = $true, Position = 0)]
         [int]$Start,
-        
+
+        [Parameter(Position = 1)]
         [int]$End,
+
+        [Parameter(Position = 2)]
         [int]$Increment = 1
     )
-    
-    if (-not $End) {
+
+    if (-not $PSBoundParameters.ContainsKey('End')) {
         $End = $Start
         $Start = 1
     }
-    
+
+    if ($Increment -eq 0) {
+        Write-Error "Increment cannot be 0."
+        return
+    }
+
     $current = $Start
-    while ($current -le $End) {
-        $current
-        $current += $Increment
+    if ($Increment -gt 0) {
+        while ($current -le $End) {
+            $current
+            $current += $Increment
+        }
+    } else {
+        while ($current -ge $End) {
+            $current
+            $current += $Increment
+        }
     }
 }
 
@@ -1137,15 +1424,36 @@ function xargs {
     param(
         [Parameter(Mandatory = $true, Position = 0)]
         [string]$Command,
-        
+
         [Parameter(ValueFromPipeline = $true)]
-        [string]$InputObject
+        [object]$InputObject
     )
-    
-    begin { $items = @() }
-    process { $items += $InputObject }
+
+    begin { $items = [System.Collections.Generic.List[object]]::new() }
+    process {
+        if ($PSBoundParameters.ContainsKey('InputObject') -and $null -ne $InputObject) {
+            $items.Add($InputObject)
+        }
+    }
     end {
-        & $Command $items
+        if ($items.Count -gt 0) {
+            $argArray = $items.ToArray()
+            & $Command @argArray
+        }
+    }
+}
+
+function Invoke-SafeMathExpression {
+    param([Parameter(Mandatory = $true)][string]$Expression)
+    $trimmed = $Expression.Trim()
+    if ($trimmed -notmatch '^[0-9\s\+\-\*\/\%\(\)\.\,]+$') {
+        throw "Unsafe or unsupported characters in math expression. Only numbers and arithmetic operators (+, -, *, /, %, parentheses) are allowed."
+    }
+    $dt = New-Object System.Data.DataTable
+    try {
+        return $dt.Compute($trimmed, $null)
+    } finally {
+        $dt.Dispose()
     }
 }
 
@@ -1153,19 +1461,26 @@ function xargs {
 .SYNOPSIS
     Quick inline arithmetic expression calculator.
 .PARAMETER Expression
-    Math expression to evaluate.
+    Arithmetic expression to evaluate safely (no arbitrary code execution).
 .EXAMPLE
-    calc 1024 * 16
+    calc "1024 * 16"
 .EXAMPLE
-    calc 250 / 5
+    calc "250 / 5"
 .LINK
     math
 #>
 function calc {
     [CmdletBinding()]
-    param([Parameter(Mandatory = $true)][string]$Expression)
-    # Safer evaluation using the PowerShell parser for math only
-    [ScriptBlock]::Create($Expression).Invoke()
+    param(
+        [Parameter(Mandatory = $true, Position = 0, ValueFromRemainingArguments = $true)]
+        [string[]]$Expression
+    )
+    $exprText = ($Expression -join ' ').Trim()
+    try {
+        Invoke-SafeMathExpression -Expression $exprText
+    } catch {
+        Write-Error "Invalid math expression '$exprText': $($_.Exception.Message)"
+    }
 }
 
 <#
@@ -1180,34 +1495,53 @@ function calc {
 #>
 function clip {
     [CmdletBinding()]
-    param([Parameter(ValueFromPipeline = $true)][string]$InputObject)
-    $InputObject | Set-Clipboard
+    param([Parameter(ValueFromPipeline = $true)][object]$InputObject)
+    begin { $lines = [System.Collections.Generic.List[string]]::new() }
+    process {
+        if ($PSBoundParameters.ContainsKey('InputObject') -and $null -ne $InputObject) {
+            $lines.Add([string]$InputObject)
+        }
+    }
+    end {
+        if ($lines.Count -gt 0) {
+            ($lines -join [Environment]::NewLine) | Set-Clipboard
+        }
+    }
 }
 
 <#
 .SYNOPSIS
-    Evaluates mathematical expressions and calculations.
+    Evaluates arithmetic expressions safely without arbitrary code execution.
 .PARAMETER Expression
-    Expression string to evaluate.
+    Arithmetic expression string to evaluate.
 .EXAMPLE
     math "2 + 2"
 .EXAMPLE
-    math "[math]::Round(3.14159, 2)"
+    math "(10 + 5) * 3"
 .LINK
     calc
 #>
 function Get-Math {
     [CmdletBinding()]
-    param([Parameter(Mandatory = $true)][string]$Expression)
-    Invoke-Expression $Expression
+    param(
+        [Parameter(Mandatory = $true, Position = 0, ValueFromRemainingArguments = $true)]
+        [string[]]$Expression
+    )
+    $exprText = ($Expression -join ' ').Trim()
+    try {
+        Invoke-SafeMathExpression -Expression $exprText
+    } catch {
+        Write-Error "Invalid math expression '$exprText': $($_.Exception.Message)"
+    }
 }
 
 <#
 .SYNOPSIS
     Reloads the PowerShell profile and Fin environment cleanly.
 .DESCRIPTION
-    Re-sources $PROFILE in the active session, picking up any newly added
-    modules, preferences, or functions without restarting the terminal.
+    Resets Fin's session re-entrancy guard and re-sources $PROFILE in the active
+    session, picking up any newly added modules, preferences, or functions without
+    restarting the terminal.
 .EXAMPLE
     reload
 #>
@@ -1217,7 +1551,15 @@ function Get-Reload {
     if ($global:FinReloadInProgress) { Write-Warning 'Reload already in progress.'; return }
     try {
         $global:FinReloadInProgress = $true
-        if (Test-Path $PROFILE) { . $PROFILE } else { Write-Warning 'No profile found.' }
+        $global:FinLoaded = $false
+        $global:FinProfileHasErrors = $false
+        if ($PROFILE -and (Test-Path -Path $PROFILE -ErrorAction SilentlyContinue)) {
+            . $PROFILE
+        } elseif ($global:FinScriptRoot -and (Test-Path -Path (Join-Path $global:FinScriptRoot 'fin.ps1') -ErrorAction SilentlyContinue)) {
+            . (Join-Path $global:FinScriptRoot 'fin.ps1')
+        } else {
+            Write-Warning 'No profile found.'
+        }
     }
     finally {
         $global:FinReloadInProgress = $false
@@ -1229,7 +1571,66 @@ function reload {
     [CmdletBinding()]
     param()
     & Get-Reload
-} 
+}
+
+<#
+.SYNOPSIS
+    Creates an empty file or updates the last-modified timestamp of an existing file.
+.PARAMETER Path
+    One or more file paths to create or update.
+.EXAMPLE
+    touch notes.txt
+#>
+function touch {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0, ValueFromRemainingArguments = $true)]
+        [string[]]$Path
+    )
+    foreach ($p in $Path) {
+        if (Test-Path -Path $p) {
+            (Get-Item -Path $p).LastWriteTime = Get-Date
+        } else {
+            New-Item -Path $p -ItemType File -Force | Out-Null
+        }
+    }
+}
+
+<#
+.SYNOPSIS
+    Locates commands, executables, aliases, or functions in the current session.
+.PARAMETER Name
+    Command name to resolve.
+.PARAMETER All
+    Returns all matching command definitions instead of only the first.
+.EXAMPLE
+    which git
+.EXAMPLE
+    which ls
+#>
+function which {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true, Position = 0)]
+        [string]$Name,
+        [Alias('a')]
+        [switch]$All
+    )
+    $cmds = Get-Command -Name $Name -All:$All -ErrorAction SilentlyContinue
+    if (-not $cmds) {
+        Write-Error "Command not found: $Name"
+        return
+    }
+    foreach ($c in $cmds) {
+        if ($c.Source -and (Test-Path -Path $c.Source -ErrorAction SilentlyContinue)) {
+            $c.Source
+        } elseif ($c.Definition) {
+            "$($c.CommandType): $($c.Name) -> $($c.Definition)"
+        } else {
+            $c.Name
+        }
+    }
+}
 
 <#
 .SYNOPSIS
@@ -1241,20 +1642,19 @@ function reload {
 .EXAMPLE
     tar -xzvf archive.tar.gz
 #>
+# Deliberately omit [CmdletBinding()] so Unix tar flags (-v, -d, -w, -e, -o, -cvf, -xvf)
+# are NEVER intercepted by PowerShell common parameters (-Verbose, -Debug, -WarningAction, etc.).
 function tar {
-    [CmdletBinding()]
-    param([string[]]$Arguments)
-    
-    $tarCmd = Get-Command -Name tar -CommandType Application -ErrorAction SilentlyContinue
+    $tarCmd = Get-Command -Name tar -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($null -ne $tarCmd) {
-        & $tarCmd @Arguments
+        & $tarCmd.Source @args
     }
     else {
         Write-Error "tar command not found. This function requires the native tar command."
     }
 }
 
-# Enhanced grep with better parameter handling
+# Enhanced grep with proper pipeline streaming and consistent flag handling
 <#
 .SYNOPSIS
     Searches for pattern matches in files or pipeline text input.
@@ -1282,52 +1682,62 @@ function grep {
     param(
         [Parameter(Mandatory = $true, Position = 0)]
         [string]$Pattern,
-        
-        [Parameter(ValueFromPipeline = $true)]
-        [string]$InputObject,
-        
+
+        [Parameter(Position = 1)]
         [string]$File,
+
+        [Parameter(ValueFromPipeline = $true)]
+        [object]$InputObject,
+
+        [Alias('i')]
         [switch]$IgnoreCase,
+
+        [Alias('v')]
         [switch]$InvertMatch,
+
+        [Alias('n')]
         [switch]$LineNumber
     )
-    
-    $params = @{
-        Pattern    = $Pattern
-        AllMatches = $true
+
+    begin {
+        $params = @{
+            Pattern       = $Pattern
+            AllMatches    = $true
+            CaseSensitive = (-not [bool]$IgnoreCase)
+        }
+        if ($InvertMatch) { $params.NotMatch = $true }
+        $pipeLines = [System.Collections.Generic.List[string]]::new()
     }
-    
-    if ($IgnoreCase) { $params.CaseSensitive = $false }
-    if ($InvertMatch) { $params.NotMatch = $true }
-    
-    if ($File) {
-        if (Test-Path $File) {
-            $content = Get-Content $File
+    process {
+        if (-not $File -and $PSBoundParameters.ContainsKey('InputObject') -and $null -ne $InputObject) {
+            $pipeLines.Add([string]$InputObject)
+        }
+    }
+    end {
+        if ($File) {
+            if (-not (Test-Path -Path $File)) {
+                Write-Error "File not found: $File"
+                return
+            }
+            $matchesResult = Select-String -Path $File @params
             if ($LineNumber) {
-                $content | Select-String @params | ForEach-Object {
-                    "$($_.LineNumber):$($_.Line)"
+                $matchesResult | ForEach-Object { "$($_.LineNumber):$($_.Line)" }
+            } else {
+                $matchesResult
+            }
+        } else {
+            for ($idx = 0; $idx -lt $pipeLines.Count; $idx++) {
+                $line = $pipeLines[$idx]
+                $isMatch = if ($IgnoreCase) { $line -imatch $Pattern } else { $line -cmatch $Pattern }
+                if ($InvertMatch) { $isMatch = -not $isMatch }
+                if ($isMatch) {
+                    if ($LineNumber) {
+                        "$($idx + 1):$line"
+                    } else {
+                        $line
+                    }
                 }
             }
-            else {
-                $content | Select-String @params
-            }
-        }
-        else {
-            Write-Error "File not found: $File"
-        }
-    }
-    else {
-        if ($LineNumber) {
-            $counter = 1
-            $Input | ForEach-Object {
-                if ($_ -match $Pattern) {
-                    "$counter`:$_"
-                }
-                $counter++
-            }
-        }
-        else {
-            $Input | Select-String @params
         }
     }
 }

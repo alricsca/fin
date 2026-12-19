@@ -35,18 +35,18 @@ function ConvertTo-NormalizedArgs {
 function Get-GlobalHistory {
     if (Get-Module -Name PSReadLine -ErrorAction SilentlyContinue) {
         try {
-            [Microsoft.PowerShell.PSConsoleReadLine]::GetHistoryItems() |
-                Select-Object -ExpandProperty CommandLine
+            return @([Microsoft.PowerShell.PSConsoleReadLine]::GetHistoryItems() |
+                Select-Object -ExpandProperty CommandLine)
         } catch {
-            Get-History | Select-Object -ExpandProperty CommandLine
+            return @(Get-History | Select-Object -ExpandProperty CommandLine)
         }
     } else {
-        Get-History | Select-Object -ExpandProperty CommandLine
+        return @(Get-History | Select-Object -ExpandProperty CommandLine)
     }
 }
 
 function Get-SessionHistory {
-    Get-History | Select-Object -ExpandProperty CommandLine
+    return @(Get-History | Select-Object -ExpandProperty CommandLine)
 }
 
 function Get-HistoryItemRelative {
@@ -54,9 +54,13 @@ function Get-HistoryItemRelative {
     param([int]$RelativeIndex,[switch]$Full)
 
     if ($Full) {
-        $history = Get-GlobalHistory
+        $history = @(Get-GlobalHistory)
     } else {
-        $history = Get-SessionHistory
+        $history = @(Get-SessionHistory)
+        # Fall back to global persistent history if session history doesn't have enough entries
+        if ($history.Count -eq 0 -or ($RelativeIndex -lt 0 -and ($history.Count + $RelativeIndex) -lt 0)) {
+            $history = @(Get-GlobalHistory)
+        }
     }
     $count = $history.Count
     if ($count -eq 0) { return "" }
@@ -116,21 +120,22 @@ function Invoke-HistoryUnified {
     if ($RemainingArgs) { $allArgs += $RemainingArgs }
 
     $normalized = ConvertTo-NormalizedArgs $allArgs
+    $isFull = $f -or ($normalized.Flags -contains '-f') -or ($normalized.Flags -contains '--full')
 
-    # Full history mode (-f or --full)
-    if ($f -or ($normalized.Flags -contains '-f') -or ($normalized.Flags -contains '--full')) {
-        $history = Get-GlobalHistory
-        for ($i = 0; $i -lt $history.Count; $i++) {
-            Write-Output ("{0,4} {1}" -f ($i + 1), $history[$i])
-        }
+    # Single numeric argument (optionally combined with -f / --full)
+    if ($normalized.Numbers.Count -eq 1 -and $normalized.PassThrough.Count -eq 0) {
+        $n = $normalized.Numbers[0]
+        $cmd = Get-HistoryItemRelative -RelativeIndex $n -Full:$isFull
+        if ($cmd) { Write-Output $cmd }
         return
     }
 
-    # Single numeric argument only
-    if ($normalized.Numbers.Count -eq 1 -and $normalized.Flags.Count -eq 0 -and $normalized.PassThrough.Count -eq 0) {
-        $n = $normalized.Numbers[0]
-        $cmd = Get-HistoryItemRelative -RelativeIndex $n
-        if ($cmd) { Write-Output $cmd }
+    # Full history mode (-f or --full)
+    if ($isFull) {
+        $history = @(Get-GlobalHistory)
+        for ($i = 0; $i -lt $history.Count; $i++) {
+            Write-Output ("{0,4} {1}" -f ($i + 1), $history[$i])
+        }
         return
     }
 
